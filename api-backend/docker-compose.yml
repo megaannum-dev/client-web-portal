@@ -4,10 +4,10 @@ services:
     container_name: portal-mariadb
     restart: unless-stopped
     environment:
-      MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD:-rootsecret}
-      MARIADB_DATABASE: ${MARIADB_DATABASE:-portal}
-      MARIADB_USER: ${MARIADB_USER:-portal}
-      MARIADB_PASSWORD: ${MARIADB_PASSWORD:-portalsecret}
+      MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD:}
+      MARIADB_DATABASE: ${MARIADB_DATABASE:}
+      MARIADB_USER: ${MARIADB_USER:}
+      MARIADB_PASSWORD: ${MARIADB_PASSWORD:}
     command: >
       --character-set-server=utf8mb4
       --collation-server=utf8mb4_unicode_ci
@@ -31,7 +31,7 @@ services:
     container_name: portal-api
     restart: unless-stopped
     environment:
-      DATABASE_URL: mysql+pymysql://${MARIADB_USER:-portal}:${MARIADB_PASSWORD:-portalsecret}@mariadb:3306/${MARIADB_DATABASE:-portal}
+      DATABASE_URL: mysql+pymysql://${MARIADB_USER}:${MARIADB_PASSWORD}@mariadb:3306/${MARIADB_DATABASE}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://localhost:3001,http://localhost:3002,http://localhost:3003}
       FIREBASE_PROJECT_ID: ${FIREBASE_PROJECT_ID:-client-web-portal-2026}
       FIREBASE_CREDENTIALS_PATH: ${FIREBASE_CREDENTIALS_PATH:-/secrets/firebase.json}
