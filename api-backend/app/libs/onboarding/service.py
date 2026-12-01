@@ -181,7 +181,7 @@ class OnboardingService:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Unknown model_id")
         # 014 C-9: AUM-floor check -- validated up front so a 422 here leaves
         # no client_onboardings/onboarding_documents/users/client_profiles row
-        # behind (no rollback dance needed). Unit 13: client_portfolios is no
+        # behind (no rollback dance needed). Unit 13: client_portfolios (dropped in 0055) is no
         # longer seeded from these locals -- they survive purely as guard
         # inputs, not because anything downstream still persists them.
         amount_in_trade = req.units * (model.model_size or Decimal("0"))

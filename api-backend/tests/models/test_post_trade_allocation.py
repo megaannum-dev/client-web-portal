@@ -5,6 +5,7 @@
 # Run: cd api-backend && .venv/Scripts/python.exe -m pytest -q tests/models/test_post_trade_allocation.py
 
 import uuid
+from datetime import date, datetime
 from decimal import Decimal
 
 import pytest
@@ -25,11 +26,8 @@ def assert_money_equal(actual: Decimal, expected: Decimal) -> None:
 from app.core.database import Base
 from app.models.pm import AllocationPeriod, Model
 from app.models.post_trade_allocation import (
-    ClientPortfolio,
-    PostTradeAllocation,
-    PostTradeAllocationRun,
-    RunStatus,
-    RunTrigger,
+    CrmPostTradeAllocation,
+    CrmPostTradeAllocationCheck,
 )
 from app.models.users import User
 
@@ -77,178 +75,64 @@ def user(session):
     return u
 
 
-def _run(session, period, status=RunStatus.COMPLETED, trigger=RunTrigger.MANUAL, trade_date="20260603"):
-    r = PostTradeAllocationRun(
-        trade_date=trade_date, period_id=period.id, status=status, trigger=trigger
-    )
-    session.add(r)
+# ---------------------------------------------------------------------------
+# CRM contract v1.2 — crm_post_trade_allocations (+ CRM-only checks)
+# ---------------------------------------------------------------------------
+
+
+def test_crm_pta_tables_in_metadata():
+    assert "crm_post_trade_allocations" in Base.metadata.tables
+    assert "crm_post_trade_allocation_checks" in Base.metadata.tables
+
+
+def _crm_row(version, trade_date=date(2026, 12, 1)):
+    return CrmPostTradeAllocation(trade_date=trade_date, version=version, document="{}")
+
+
+def test_crm_pta_two_versions_same_trade_date(session):
+    session.add_all([_crm_row(1), _crm_row(2)])
     session.commit()
-    return r
+    rows = session.query(CrmPostTradeAllocation).order_by(CrmPostTradeAllocation.version).all()
+    assert [r.version for r in rows] == [1, 2]
+    assert rows[0].id != rows[1].id
+    assert rows[0].created_at is not None
 
 
-# --- DB-1: post_trade_allocation_runs ---------------------------------------
-
-
-def test_run_persists_and_reloads_enum_values(session, period):
-    run = _run(session, period, status=RunStatus.EMPTY, trigger=RunTrigger.SCHEDULED)
-    session.expunge_all()
-
-    reloaded = session.get(PostTradeAllocationRun, run.id)
-    assert reloaded.status == RunStatus.EMPTY
-    assert reloaded.trigger == RunTrigger.SCHEDULED
-    assert reloaded.status.value == "empty"
-    assert reloaded.trigger.value == "scheduled"
-
-
-def test_run_trade_date_unique_second_row_same_date_raises(session, period):
-    _run(session, period, trade_date="20260603")
-    with pytest.raises(IntegrityError):
-        _run(session, period, trade_date="20260603")
-
-
-def test_run_missing_trigger_raises_on_commit(session, period):
-    run = PostTradeAllocationRun(trade_date="20260603", period_id=period.id, status=RunStatus.COMPLETED)
-    session.add(run)
+def test_crm_pta_duplicate_trade_date_version_rejected(session):
+    session.add(_crm_row(1))
+    session.commit()
+    session.add(_crm_row(1))
     with pytest.raises(IntegrityError):
         session.commit()
 
 
-def test_run_invalid_period_id_raises_fk_violation(session):
-    run = PostTradeAllocationRun(
-        trade_date="20260603",
-        period_id=uuid.uuid4(),
-        status=RunStatus.COMPLETED,
-        trigger=RunTrigger.MANUAL,
+def test_crm_pta_check_row_fk(session):
+    pta = _crm_row(1)
+    session.add(pta)
+    session.commit()
+    session.add(
+        CrmPostTradeAllocationCheck(
+            pta_id=pta.id,
+            checked_at=datetime(2026, 12, 1, 9, 0, 0),
+            status="ok",
+            errors="[]",
+            warnings="[]",
+        )
     )
-    session.add(run)
+    session.commit()
+    assert session.get(CrmPostTradeAllocationCheck, pta.id).status == "ok"
+
+    session.add(
+        CrmPostTradeAllocationCheck(
+            pta_id=pta.id + 999,
+            checked_at=datetime(2026, 12, 1, 9, 0, 0),
+            status="ok",
+            errors="[]",
+            warnings="[]",
+        )
+    )
     with pytest.raises(IntegrityError):
         session.commit()
-
-
-# --- DB-2: post_trade_allocations -------------------------------------------
-
-
-def test_cell_row_persists_and_reloads_signed_values(session, period, model, user):
-    run = _run(session, period)
-    cell = PostTradeAllocation(
-        run_id=run.id,
-        model_id=model.id,
-        user_id=user.id,
-        model_traded=Decimal("-6800000.1234567890"),
-        units=Decimal("5.0000000000"),
-        units_total=Decimal("25.0000000000"),
-        allocated=Decimal("-1360000.1234567890"),
-        pct=Decimal("20.000"),
-        ib_account="U-1234567",
-        model_name="Zero",
-        model_acct="U-9999999",
-    )
-    session.add(cell)
-    session.commit()
-    session.expunge_all()
-
-    reloaded = session.get(PostTradeAllocation, (run.id, model.id, user.id))
-    assert_money_equal(reloaded.model_traded, Decimal("-6800000.1234567890"))
-    assert_money_equal(reloaded.allocated, Decimal("-1360000.1234567890"))
-
-
-@pytest.mark.parametrize("sign", [1, -1])
-def test_cell_row_sign_survives_round_trip(session, period, model, user, sign):
-    run = _run(session, period)
-    traded = Decimal("1234567.1234567890") * sign
-    allocated = Decimal("246913.4246913578") * sign
-    cell = PostTradeAllocation(
-        run_id=run.id,
-        model_id=model.id,
-        user_id=user.id,
-        model_traded=traded,
-        units=Decimal("1"),
-        units_total=Decimal("1"),
-        allocated=allocated,
-        pct=Decimal("100.000"),
-        model_name="Zero",
-    )
-    session.add(cell)
-    session.commit()
-    session.expunge_all()
-
-    reloaded = session.get(PostTradeAllocation, (run.id, model.id, user.id))
-    assert (reloaded.model_traded > 0) == (traded > 0)
-    assert (reloaded.allocated > 0) == (allocated > 0)
-    assert_money_equal(reloaded.model_traded, traded)
-    assert_money_equal(reloaded.allocated, allocated)
-
-
-def test_cell_duplicate_composite_pk_raises(session, period, model, user):
-    run = _run(session, period)
-    kwargs = dict(
-        run_id=run.id,
-        model_id=model.id,
-        user_id=user.id,
-        model_traded=Decimal("1"),
-        units=Decimal("1"),
-        units_total=Decimal("1"),
-        allocated=Decimal("1"),
-        pct=Decimal("100.000"),
-        model_name="Zero",
-    )
-    session.add(PostTradeAllocation(**kwargs))
-    session.commit()
-
-    session.add(PostTradeAllocation(**kwargs))
-    with pytest.raises(IntegrityError):
-        session.commit()
-
-
-# --- DB-3: client_portfolios -------------------------------------------------
-
-
-def test_portfolio_row_defaults_all_zero(session, user):
-    portfolio = ClientPortfolio(user_id=user.id)
-    session.add(portfolio)
-    session.commit()
-    session.expunge_all()
-
-    reloaded = session.get(ClientPortfolio, user.id)
-    assert reloaded.cash_deposit == Decimal("0")
-    assert reloaded.amount_in_trade == Decimal("0")
-    assert reloaded.previous_amount_in_trade == Decimal("0")
-
-
-def test_portfolio_negative_amount_in_trade_round_trips(session, user):
-    portfolio = ClientPortfolio(user_id=user.id, amount_in_trade=Decimal("-450000.5000000000"))
-    session.add(portfolio)
-    session.commit()
-    session.expunge_all()
-
-    reloaded = session.get(ClientPortfolio, user.id)
-    assert reloaded.amount_in_trade == Decimal("-450000.5000000000")
-
-
-def test_portfolio_missing_user_id_raises_on_commit(session):
-    portfolio = ClientPortfolio()
-    session.add(portfolio)
-    with pytest.raises(IntegrityError):
-        session.commit()
-
-
-def test_portfolio_cash_deposit_untouched_by_amount_in_trade_update(session, user):
-    portfolio = ClientPortfolio(user_id=user.id, cash_deposit=Decimal("100000"))
-    session.add(portfolio)
-    session.commit()
-
-    portfolio.amount_in_trade = Decimal("-2500")
-    session.commit()
-    session.expunge_all()
-
-    reloaded = session.get(ClientPortfolio, user.id)
-    assert reloaded.cash_deposit == Decimal("100000")
-    assert reloaded.amount_in_trade == Decimal("-2500")
-
-
-# DB-4 (the per-order idempotency marker column on `orders`) was dropped by
-# unit A4 -- the runs ledger alone now records which dates are done. See
-# migration 0044.
 
 
 if __name__ == "__main__":

@@ -100,7 +100,6 @@ def test_pm_pta_view_case_shipping(http_client, monkeypatch):
             ).status_code
             == 200
         )
-        assert http.post("/api/mobo/post-trade-allocation/run").status_code == 403
     finally:
         app.dependency_overrides.pop(get_current_admin_user, None)
 

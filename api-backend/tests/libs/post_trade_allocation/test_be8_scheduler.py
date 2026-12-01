@@ -108,9 +108,9 @@ def test_start_scheduler_returns_task_when_enabled(monkeypatch):
     asyncio.run(_run())
 
 
-def test_start_scheduler_default_is_disabled_without_env_override():
-    # Import-time default per the contract: PTA_SCHEDULER_ENABLED defaults False.
-    assert sched.PTA_SCHEDULER_ENABLED is False
+def test_start_scheduler_default_is_enabled_without_env_override():
+    # The scheduler is the only document trigger, so PTA_SCHEDULER_ENABLED defaults True.
+    assert sched.PTA_SCHEDULER_ENABLED is True
 
 
 # --- Tick loop: fires exactly once at the matching minute/day ------------------
@@ -238,30 +238,15 @@ def test_run_scheduled_with_nothing_to_allocate_completes_cleanly(
 ):
     """A tick that finds no source data must be a clean no-op.
 
-    The old contract wrote an EMPTY run dated today on any tick with no
-    orders. Since A5 that is wrong: EMPTY means IB delivered a statement
-    showing no trades, and with no statement at all we cannot say that.
-    run() returns None and the scheduler logs it, writing nothing.
+    With no archived statement we cannot say anything traded or did not, so
+    run() generates nothing and the scheduler logs it, writing no document.
     """
-    from app.models.post_trade_allocation import (
-        ClientPortfolio,
-        PostTradeAllocation,
-        PostTradeAllocationRun,
-    )
-    from tests.libs.post_trade_allocation.conftest import make_confirmed_period
+    from app.models.post_trade_allocation import CrmPostTradeAllocation
 
-    # Unit 10 split the gate in two: isolate this test to the allocation-run
+    # Unit 10 split the gate in two: isolate this test to the document-run
     # half only (no real IB network call from the ingest half).
     monkeypatch.setattr(sched, "IB_INGEST_ENABLED", False)
     monkeypatch.setattr(sched, "PTA_SCHEDULER_ENABLED", True)
-
-    # run() requires a confirmed period to exist (period_id is NOT NULL) even
-    # for an empty run — seed one so this stays a clean no-trade-day tick.
-    Session = db_session_factory
-    seed_db = Session()
-    make_confirmed_period(seed_db)
-    seed_db.commit()
-    seed_db.close()
 
     with caplog.at_level(logging.INFO):
         asyncio.run(sched._run_scheduled())
@@ -269,13 +254,11 @@ def test_run_scheduled_with_nothing_to_allocate_completes_cleanly(
     Session = db_session_factory
     db = Session()
     try:
-        assert db.query(PostTradeAllocationRun).count() == 0
-        assert db.query(PostTradeAllocation).count() == 0
-        assert db.query(ClientPortfolio).count() == 0
+        assert db.query(CrmPostTradeAllocation).count() == 0
     finally:
         db.close()
 
-    assert "PTA scheduler: nothing to allocate" in caplog.text
+    assert "PTA scheduler: nothing to generate" in caplog.text
     assert "run completed" not in caplog.text
     assert "run failed" not in caplog.text
 

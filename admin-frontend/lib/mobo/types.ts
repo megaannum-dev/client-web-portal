@@ -11,11 +11,9 @@
 /* ============================================================
    POST-TRADE ALLOCATION (view layer)
 
-   How much was traded per allocation model on a settlement day,
-   and how that money is delegated (pro-rata by subscribed units)
-   to each subscribing client. DATA REALITY: this is mock-only
-   today — no backend, no stored subscription-units source — see
-   `lib/mobo/allocation.ts`'s header comment.
+   Net traded per allocation model on a trade day (SELL +, BUY -,
+   commission excluded) from the CRM daily post-trade booking, and
+   each client's own booked trades in that model. Wire shapes unchanged.
    ============================================================ */
 
 /** An allocation model traded on the settlement day. */
@@ -65,17 +63,15 @@ export interface PtaModelDTO {
 }
 export interface PtaViewDTO {
   tradeDate: string;
-  settleDay: string;
   grandTotal: number;
   models: PtaModelDTO[];
 }
-export interface PtaRunDTO { date: string; label: string; grandTotal: number }
+export interface PtaRunDTO { date: string; grandTotal: number }
 export interface PtaRunsDTO { runs: PtaRunDTO[] }
-export interface PtaRunResultDTO { newRuns: PtaRunDTO[]; latest: PtaViewDTO; checkedAt: string }
 export interface PtaHistoryEntryDTO { date: string; pnl: number }
 export interface PtaHistoryDTO { series: PtaHistoryEntryDTO[] }
 
-export interface PtaRun { date: string; label: string; grandTotal: number }
+export interface PtaRun { date: string; grandTotal: number }
 export interface PtaHistoryEntry { date: string; pnl: number }
 
 /**

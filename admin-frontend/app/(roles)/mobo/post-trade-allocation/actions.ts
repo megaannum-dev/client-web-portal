@@ -3,11 +3,10 @@
 import {
   getPostTradeAllocation as _getPostTradeAllocation,
   getPostTradeAllocationRuns as _getPostTradeAllocationRuns,
-  runPostTradeAllocation as _runPostTradeAllocation,
   getPostTradeAllocationHistory as _getPostTradeAllocationHistory,
   type APIResult,
 } from "@/server/mobo";
-import type { PtaViewDTO, PtaRunsDTO, PtaRunResultDTO, PtaHistoryDTO } from "@/lib/mobo/types";
+import type { PtaViewDTO, PtaRunsDTO, PtaHistoryDTO } from "@/lib/mobo/types";
 import { logger } from "@/lib/logger";
 
 function toErrorResult(error: unknown): { success: false; error: string; code: string } {
@@ -38,18 +37,6 @@ export async function getRuns(): Promise<APIResult<PtaRunsDTO>> {
     return response;
   } catch (error) {
     console.error("❌ Error fetching PTA runs:", { error });
-    return toErrorResult(error);
-  }
-}
-
-export async function runSync(): Promise<APIResult<PtaRunResultDTO>> {
-  try {
-    logger.log("🔄 Running PTA sync...");
-    const response = await _runPostTradeAllocation();
-    logger.json("✅ Run PTA sync response:", response);
-    return response;
-  } catch (error) {
-    console.error("❌ Error running PTA sync:", { error });
     return toErrorResult(error);
   }
 }

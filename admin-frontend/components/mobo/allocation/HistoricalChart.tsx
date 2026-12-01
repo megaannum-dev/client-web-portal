@@ -1,8 +1,8 @@
 "use client";
 
 /* ============================================================
-   MOBO — Post-Trade Allocation historical P&L chart
-   Bar/line chart with summary stats for daily P&L history.
+   MOBO — Post-Trade Allocation historical net-traded chart
+   Bar/line chart with summary stats for daily net traded history.
    ============================================================ */
 
 import { useState, type MouseEvent as ReactMouseEvent } from "react";
@@ -75,12 +75,12 @@ function SummaryStats({ series }: { series: PtaHistoryEntry[] }) {
 
   const stats: { label: string; value: string; color: string }[] = [
     {
-      label: "Net P&L",
+      label: "Net traded",
       value: (totalPnl >= 0 ? "+" : "") + ptaMoney(totalPnl),
       color: totalPnl >= 0 ? PNL_GREEN : PNL_RED,
     },
     {
-      label: "Profit / Loss",
+      label: "Net sell / buy days",
       value: `${winDays} / ${lossDays}`,
       color: "inherit",
     },
@@ -104,7 +104,7 @@ function SummaryStats({ series }: { series: PtaHistoryEntry[] }) {
             {s.label}
           </div>
           <div className="text-[20px] font-bold tabular-nums" style={{ color: s.color }}>
-            {s.label === "Profit / Loss" ? (
+            {s.label === "Net sell / buy days" ? (
               <>
                 <span style={{ color: PNL_GREEN }}>{winDays}</span>
                 <span className="text-secondary"> / </span>
@@ -328,7 +328,7 @@ export function HistoricalCard({
     <div className="flex flex-1 flex-col rounded-2xl border border-outline-variant bg-surface-lowest px-[22px] pb-[22px] pt-[18px] shadow-card">
       {/* header row */}
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-        <h3 className="text-[16px] font-bold text-on-surface">Historical P&L</h3>
+        <h3 className="text-[16px] font-bold text-on-surface">Net traded history</h3>
         <div className="flex items-center gap-2">
           {scope === "per" && models.length > 0 && (
             <select

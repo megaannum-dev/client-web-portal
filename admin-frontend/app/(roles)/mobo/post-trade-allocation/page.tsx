@@ -11,13 +11,10 @@
    ============================================================ */
 
 import { useState } from "react";
-import { RefreshCw } from "@/lib/icons";
 import { PageHeader } from "@/components/ui/PageHeader";
-import { Button } from "@/components/ui/Button";
 import { ptaMoney } from "@/lib/mobo/allocation";
 import PostTradeAllocationSkeleton from "./Skeleton";
 import { usePostTradeAllocation, usePostTradeAllocationRuns, usePostTradeAllocationHistory } from "@/hooks/api/usePostTradeAllocation";
-import { toast } from "sonner";
 import type { PtaModelAllocation } from "@/lib/mobo/types";
 import { StackedBarChart } from "@/components/mobo/allocation/StackedBarChart";
 import { HistoricalCard } from "@/components/mobo/allocation/HistoricalChart";
@@ -69,8 +66,8 @@ function AllModelsCard({
           <StackedBarChart models={models} orientation={orientation} onSelectModel={onSelectModel} />
       </div>
       <p className="mt-4 text-[12.5px] leading-[1.55] text-secondary">
-        Each bar is one model&apos;s money traded that day (label = model total), segmented by the clients it was
-        delegated to. <b className="text-on-surface">Hover a segment</b> for the client, its share and amount — or
+        Each bar is one model&apos;s net traded amount that day (label = model total), segmented by each client&apos;s booked trades
+        in that model. <b className="text-on-surface">Hover a segment</b> for the client, its share and amount — or
         click a bar (or switch to <b className="text-on-surface">Per model</b>) for the full pie breakdown.
       </p>
     </section>
@@ -79,20 +76,9 @@ function AllModelsCard({
 
 export default function PostTradeAllocationPage() {
   const [pickedDate, setPickedDate] = useState<string | undefined>(undefined); // undefined = latest
-  const { data, loading, sync } = usePostTradeAllocation(pickedDate);
+  const { data, loading } = usePostTradeAllocation(pickedDate);
   const { runs } = usePostTradeAllocationRuns();
   const { settleDay, models, grandTotal } = data ?? { settleDay: "", models: [], grandTotal: 0 };
-
-  const handleSync = async () => {
-    const result = await sync();
-    if (result.error) {
-      toast.error(result.error);
-      return;
-    }
-    if (result.empty) {
-      toast(`No new trades — checked at ${result.checkedAt ?? "—"} ET`);
-    }
-  };
 
   const [view, setView] = useState<View>("all");
   const [modelId, setModelId] = useState<string | undefined>(models[0]?.id);
@@ -135,9 +121,6 @@ export default function PostTradeAllocationPage() {
                 onPickDate={(d) => { setPickedDate(d); setView("all"); }}
                 onPickRange={(from, to) => { setRangeFrom(from); setRangeTo(to); setView("range"); }}
               />
-              <Button icon={RefreshCw} onClick={handleSync} disabled={loading}>
-                Sync
-              </Button>
               {/* <Button icon={Download} onClick={() => {}}>
                 Export
               </Button> */}

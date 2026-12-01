@@ -4,7 +4,6 @@ from __future__ import annotations
 import os
 import re
 import uuid
-from collections import defaultdict
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import BinaryIO, Literal
@@ -31,6 +30,13 @@ from app.libs.client_portal.schemas import (
     StoredFileDTO,
     TicketKind,
     TicketStatus,
+)
+from app.libs.mock_money import (
+    MOCK_AMOUNT_IN_TRADE,
+    MOCK_CASH_DEPOSIT,
+    MOCK_PREVIOUS_AMOUNT_IN_TRADE,
+    MOCK_UPDATED_AT,
+    mock_history_total,
 )
 from app.libs.onboarding.compliance_doc_config import REQUIRED_DOCS, get_doc_spec
 from app.libs.onboarding.repository import OnboardingRepository
@@ -158,12 +164,11 @@ class ClientPortalService:
 
     # ---------- Portfolio (BE-3) ----------
     def portfolio(self, user_id: uuid.UUID) -> PortfolioDTO:
-        row = self.repo.get_portfolio(user_id)
         self._require_profile(user_id)
 
-        cash_deposit = row.cash_deposit if row else Decimal("0")
-        amount_in_trade = row.amount_in_trade if row else Decimal("0")
-        previous = row.previous_amount_in_trade if row else Decimal("0")
+        cash_deposit = MOCK_CASH_DEPOSIT
+        amount_in_trade = MOCK_AMOUNT_IN_TRADE
+        previous = MOCK_PREVIOUS_AMOUNT_IN_TRADE
         change_amount = amount_in_trade - previous
         change_pct = float(change_amount / previous) if previous != 0 else None
 
@@ -189,50 +194,20 @@ class ClientPortalService:
             total_value=float(cash_deposit + amount_in_trade),
             change_amount=float(change_amount),
             change_pct=change_pct,
-            updated_at=row.updated_at if row else None,
+            updated_at=MOCK_UPDATED_AT,
             positions=positions,
         )
 
     def portfolio_history(self, user_id: uuid.UUID, months: int) -> list[HistoryPointDTO]:
         window = _month_range(_month_key(datetime.utcnow().date()), months)
-        window_start = window[0]
-
-        total_rows = self.repo.history_delta_rows(user_id)
-        model_rows = self.repo.history_per_model_rows(user_id)
-        model_names = sorted({name for _, name, _ in model_rows})
-
-        # cumulative BEFORE the window -- makes the first point's total correct,
-        # not a partial sum starting from zero (proposal § Layer 2 B).
-        total_before = sum((d for mo, d in total_rows if mo < window_start), Decimal("0"))
-        per_model_before: dict[str, Decimal] = {n: Decimal("0") for n in model_names}
-        for mo, name, amt in model_rows:
-            if mo < window_start:
-                per_model_before[name] += amt
-
-        by_month_total: dict[str, Decimal] = defaultdict(Decimal)
-        for mo, d in total_rows:
-            if mo in window:
-                by_month_total[mo] += d
-        by_month_model: dict[str, dict[str, Decimal]] = defaultdict(lambda: defaultdict(Decimal))
-        for mo, name, amt in model_rows:
-            if mo in window:
-                by_month_model[mo][name] += amt
-
-        points: list[HistoryPointDTO] = []
-        running_total = total_before
-        running_model = dict(per_model_before)
-        for mo in window:
-            running_total += by_month_total.get(mo, Decimal("0"))
-            for name in model_names:
-                running_model[name] += by_month_model.get(mo, {}).get(name, Decimal("0"))
-            points.append(
-                HistoryPointDTO(
-                    month=f"{mo[:4]}-{mo[4:]}",
-                    total=float(running_total),
-                    per_model={n: float(v) for n, v in running_model.items()},
-                )
+        return [
+            HistoryPointDTO(
+                month=f"{mo[:4]}-{mo[4:]}",
+                total=float(mock_history_total(i, len(window))),
+                per_model={},
             )
-        return points
+            for i, mo in enumerate(window)
+        ]
 
     # ---------- Models (BE-5) ----------
     def recommended_models(

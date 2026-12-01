@@ -6,7 +6,6 @@ import type { PtaRunsDTO, PtaViewDTO } from "@/lib/mobo/types";
 
 const DTO: PtaViewDTO = {
   tradeDate: "2026-06-03",
-  settleDay: "Tue 03 Jun 2026",
   grandTotal: 11_450_000, // deliberately NOT equal to the sum of model.traded below
   models: [
     {
@@ -44,7 +43,7 @@ const DTO: PtaViewDTO = {
 describe("FE-4 mapDtoToPostTradeAllocation", () => {
   it("passes every numeric/string field through unchanged — no derivation, no re-summation", () => {
     const view = mapDtoToPostTradeAllocation(DTO);
-    expect(view.settleDay).toBe(DTO.settleDay);
+    expect(view.settleDay).toBe(DTO.tradeDate);
     expect(view.grandTotal).toBe(DTO.grandTotal);
     expect(view.models).toHaveLength(3);
     view.models.forEach((m, i) => {
@@ -86,8 +85,8 @@ describe("FE-4 mapDtoToPostTradeAllocation", () => {
 describe("FE-4 mapDtoToRuns", () => {
   const RUNS_DTO: PtaRunsDTO = {
     runs: [
-      { date: "2026-06-03", label: "Tue 03 Jun 2026", grandTotal: 11_450_000 },
-      { date: "2026-06-02", label: "Mon 02 Jun 2026", grandTotal: 0 },
+      { date: "2026-06-03", grandTotal: 11_450_000 },
+      { date: "2026-06-02", grandTotal: 0 },
     ],
   };
 

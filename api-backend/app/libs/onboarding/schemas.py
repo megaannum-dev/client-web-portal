@@ -48,8 +48,8 @@ class StartOnboardingReq(BaseModel):
     assigned_rm_uid: str | None = None
     asst_rm_uid: str | None = None
     # 014 C-9: "Initial Cash Deposit" step-2 field -- request-only, consumed once
-    # inside OnboardingService.start to resolve client_portfolios.cash_deposit/
-    # amount_in_trade, then discarded. No column stores this raw figure anywhere.
+    # inside OnboardingService.start to resolve cash_deposit/ (client_portfolios dropped in 0055;
+    # amount_in_trade is mock_money until the purge plan), then discarded. No column stores this raw figure.
     initial_cash_deposit: Decimal
     # Relationship-preference fields -- ClientProfile columns already exist from
     # a prior migration, just never exposed on this request DTO until now. All

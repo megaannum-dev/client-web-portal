@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { getView, getRuns, runSync, getHistory } from "@/app/(roles)/mobo/post-trade-allocation/actions";
+import { getView, getRuns, getHistory } from "@/app/(roles)/mobo/post-trade-allocation/actions";
 import { mapDtoToPostTradeAllocation, mapDtoToRuns } from "@/lib/mobo/allocation";
 import type { PostTradeAllocationView, PtaRun, PtaHistoryEntry } from "@/lib/mobo/types";
 
@@ -10,8 +10,6 @@ export interface UsePostTradeAllocationResult {
   loading: boolean;
   error: string | null;
   refetch: () => void;
-  /** Manual "Sync" trigger — always safe to re-click (§4.1 idempotent no-op). */
-  sync: () => Promise<{ empty: boolean; checkedAt?: string; error?: string }>;
 }
 
 // Module-scoped cache shared across hook instances, keyed by trade date
@@ -66,16 +64,7 @@ export function usePostTradeAllocation(date?: string): UsePostTradeAllocationRes
     };
   }, [doFetch]);
 
-  const doSync = useCallback(async () => {
-    const result = await runSync();
-    if (!result.success) return { empty: false, error: result.error };
-    cache.delete(cacheKey(dateRef.current));
-    await doFetch(dateRef.current);
-    const empty = result.data.latest.models.length === 0;
-    return { empty, checkedAt: result.data.checkedAt };
-  }, [doFetch]);
-
-  return { data, loading, error, refetch: () => doFetch(date), sync: doSync };
+  return { data, loading, error, refetch: () => doFetch(date) };
 }
 
 /** Sibling hook for the DateControl dropdown — feeds it from /runs instead of PTA_DISCRETE_DATES. */

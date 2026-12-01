@@ -48,11 +48,6 @@ class PtaRunListOut(BaseModel):
     runs: list[PtaRunListEntryOut]
 
 
-class PtaRunResultOut(BaseModel):
-    newRuns: list[PtaRunListEntryOut]
-    latest: PostTradeAllocationView
-
-
 class PtaHistoryEntryOut(BaseModel):
     date: str  # YYYY-MM-DD
     pnl: float  # net traded (signed) for that date

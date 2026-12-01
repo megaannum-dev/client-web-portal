@@ -18,6 +18,7 @@ from app.libs.clients.schemas import (
     SubscriptionOut,
 )
 from app.libs.identity.service import FirebaseIdentityService
+from app.libs.mock_money import MOCK_AMOUNT_IN_TRADE, MOCK_CASH_DEPOSIT
 from app.libs.users.repository import AdminProfileRepository, UserRepository
 from app.models.pm import Model
 from app.models.users import AdminRole, Portal, User
@@ -110,10 +111,9 @@ class ClientService:
         dto.subscriptions = [
             SubscriptionOut(model=s.model, status=s.status, accounts=s.accounts) for s in subs
         ]
-        portfolio = self.repo.get_portfolio(client_id)
-        if portfolio is not None:
-            dto.cash_deposit = portfolio.cash_deposit
-            dto.amount_in_trade = portfolio.amount_in_trade
+        # ponytail: mock money until real sources exist (see app/libs/mock_money.py)
+        dto.cash_deposit = MOCK_CASH_DEPOSIT
+        dto.amount_in_trade = MOCK_AMOUNT_IN_TRADE
         return dto
 
     def update_profile(

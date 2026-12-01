@@ -127,10 +127,10 @@ def test_ingest_days_does_not_refetch_archived_empty_statements(monkeypatch):
     assert sched._ingest_days(date(2026, 9, 24)) == [date(2026, 9, 24)]
 
 
-def test_ingest_days_refetches_failed_run_dates_missing_from_archive(monkeypatch):
-    """A FAILED PTA run means its statement was missing: re-fetch it, however
-    far behind the newest archived day. A FAILED date whose file is already
-    there is skipped -- the allocation run retries it without a fetch."""
+def test_ingest_days_refetches_missing_document_days_missing_from_archive(monkeypatch):
+    """A trading day with no PTA document and no statement file is re-fetched,
+    however far behind the newest archived day. One whose file is already
+    there is skipped -- the document run retries it without a fetch."""
     _fake_archive(monkeypatch, [date(2026, 9, 1), date(2026, 9, 22)])
     failed = {date(2025, 9, 23), date(2026, 8, 20), date(2026, 9, 1)}  # 2025-09-23: >1y, skipped
     assert sched._ingest_days(date(2026, 9, 24), failed) == [
