@@ -3,10 +3,7 @@
 # Regenerate: /test-gen thorough docs/implementations/014-onboarding-follow-up-fixes-be.md
 #
 # Initial Cash Deposit: AUM-floor validation (422 below `units * model.model_size`)
-# at intake (OnboardingService.start). Unit 13: client_portfolios is no longer
-# seeded here -- amount_in_trade/cash_deposit survive purely as 422-guard
-# inputs, so this file now asserts the guard still fires/passes and that no
-# client_portfolios row is created either way. Seam mocks: none per §8.3 --
+# at intake (OnboardingService.start). Seam mocks: none per §8.3 --
 # pure service/repository logic against an in-memory DB.
 #
 # Run: .venv/Scripts/python.exe -m pytest -q tests/libs/onboarding/test_014_be8_aum_floor.py
@@ -18,18 +15,14 @@ from decimal import Decimal
 import pytest
 from fastapi import HTTPException
 
-from app.core.config import Settings
 from app.libs.onboarding.service import OnboardingService
 from app.models.onboarding import ClientOnboarding
-from app.models.post_trade_allocation import ClientPortfolio
 from app.models.users import AdminRole
 from tests.libs.onboarding.conftest import (
     FakeIdentityService,
-    FakeIdentityServiceWithSetPasswordLink,
     make_admin,
     make_model,
     make_start_req,
-    run_to_reviewing,
 )
 
 
@@ -79,13 +72,11 @@ def test_deposit_exactly_at_floor_succeeds_with_zero_cash_deposit(session, svc, 
     (Unit 13: the table is frozen-but-readable, no longer written at intake)."""
     dto = _start(svc, model, rm, initial_cash_deposit=Decimal("5000000"))
     assert dto.units == 5.0
-    assert session.get(ClientPortfolio, dto.user_id) is None
 
 
 def test_deposit_comfortably_above_floor_succeeds_with_no_portfolio_row(session, svc, model, rm):
     dto = _start(svc, model, rm, initial_cash_deposit=Decimal("5250000"))
     assert dto.units == 5.0
-    assert session.get(ClientPortfolio, dto.user_id) is None
 
 
 # --- Negative: one cent under the floor ---------------------------------------------
@@ -97,7 +88,6 @@ def test_deposit_one_cent_under_floor_raises_422_and_creates_no_rows_at_all(sess
     assert exc.value.status_code == 422
 
     assert session.query(ClientOnboarding).count() == 0
-    assert session.query(ClientPortfolio).count() == 0
 
 
 # --- Invariant: two clients onboarded in sequence never cross-contaminate ----------
@@ -118,65 +108,6 @@ def test_two_clients_onboarded_in_sequence_each_get_their_own_correctly_computed
 
     assert dto_a.units == 5.0
     assert dto_b.units == 2.0
-    assert session.get(ClientPortfolio, dto_a.user_id) is None
-    assert session.get(ClientPortfolio, dto_b.user_id) is None
-
-
-# --- Invariant: renewal never seeds/touches client_portfolios ----------------------
-
-
-def test_renewal_approve_never_creates_a_client_portfolios_row(
-    session, svc, model, rm, compliance
-):
-    import io
-
-    from app.libs.onboarding.compliance_doc_config import REQUIRED_DOCS
-    from app.libs.onboarding.schemas import VerdictBatchReq, VerdictItem
-
-    # Built locally rather than via conftest's run_full_approved_cycle: that
-    # helper is pinned to the pre-019 `approve(id, compliance_uid=...)`
-    # signature and its own docstring says it raises TypeError now that BE-20
-    # added required identity/settings kwargs. 23 tests already fail that way;
-    # this one must actually exercise the invariant, so it calls approve itself.
-    def _approve(onboarding_id):
-        return svc.approve(
-            onboarding_id,
-            compliance_uid=compliance.firebase_uid,
-            identity=FakeIdentityServiceWithSetPasswordLink(),
-            settings=Settings(firebase_auth_disabled=True, _env_file=None),
-        )
-
-    submitted = run_to_reviewing(svc, model, rm_uid=rm.firebase_uid)
-    svc.verdict_batch(
-        submitted.id,
-        VerdictBatchReq(
-            items=[VerdictItem(doc_type=spec.key, verdict="valid") for spec in REQUIRED_DOCS]
-        ),
-        reviewer_uid=compliance.firebase_uid,
-    )
-    approved = _approve(submitted.id)
-    onboarding = session.get(ClientOnboarding, approved.id)
-    doc = svc.repo.documents_for(onboarding.id)[0]
-
-    svc.reopen_for_renewal(approved.user_id, due_docs=[doc], reason="periodic review due")
-    svc.upload_document(
-        onboarding.id, doc.doc_type, stream=io.BytesIO(b"renewed"), filename="r.pdf",
-        content_type="application/pdf", caller_uid=rm.firebase_uid,
-    )
-    svc.submit(onboarding.id)
-    pending = [
-        spec.key
-        for spec in REQUIRED_DOCS
-        if svc.repo.get_document(onboarding.id, spec.key).status != "verified"
-    ]
-    svc.verdict_batch(
-        onboarding.id,
-        VerdictBatchReq(items=[VerdictItem(doc_type=k, verdict="valid") for k in pending]),
-        reviewer_uid=compliance.firebase_uid,
-    )
-    _approve(onboarding.id)
-
-    assert session.get(ClientPortfolio, approved.user_id) is None
 
 
 if __name__ == "__main__":

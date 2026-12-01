@@ -24,7 +24,6 @@ from tests.libs.onboarding.conftest import (
     make_client,
     make_ib,
     make_model,
-    make_portfolio,
     make_subscription,
 )
 
@@ -40,7 +39,6 @@ def test_add_allotment_on_existing_subscription_increments_additively(session):
     client = make_client(session)
     model = make_model(session, model_size=Decimal("1000000"))
     make_subscription(session, client, model, multiplier=Decimal("3"))
-    make_portfolio(session, client, cash_deposit=Decimal("5000000"), amount_in_trade=Decimal("0"))
 
     svc = OnboardingService(session)
     req = SubmitAllotmentReq(client_id=client.id, model_id=model.id, multiplier=Decimal("2"))
@@ -63,7 +61,6 @@ def test_add_allotment_preserves_existing_fee_overrides(session):
         mgmt_fee_override=Decimal("0.015"),
         incentive_fee_override=Decimal("0.18"),
     )
-    make_portfolio(session, client, cash_deposit=Decimal("5000000"))
 
     svc = OnboardingService(session)
     req = SubmitAllotmentReq(client_id=client.id, model_id=model.id, multiplier=Decimal("1"))
@@ -82,7 +79,6 @@ def test_new_subscription_with_differing_fees_sets_overrides(session):
     model = make_model(
         session, model_size=Decimal("1000000"), mgmt_fee=Decimal("0.02"), incentive_fee=Decimal("0.2")
     )
-    make_portfolio(session, client, cash_deposit=Decimal("5000000"))
 
     svc = OnboardingService(session)
     req = SubmitAllotmentReq(
@@ -104,7 +100,6 @@ def test_new_subscription_with_default_fees_leaves_overrides_none(session):
     model = make_model(
         session, model_size=Decimal("1000000"), mgmt_fee=Decimal("0.02"), incentive_fee=Decimal("0.2")
     )
-    make_portfolio(session, client, cash_deposit=Decimal("5000000"))
 
     svc = OnboardingService(session)
     req = SubmitAllotmentReq(
@@ -127,14 +122,6 @@ def test_new_subscription_with_default_fees_leaves_overrides_none(session):
 def test_full_write_set_lands_atomically(session):
     client = make_client(session)
     model = make_model(session, model_size=Decimal("1000000"))
-    make_portfolio(
-        session,
-        client,
-        cash_deposit=Decimal("5000000"),
-        amount_in_trade=Decimal("0"),
-        previous_amount_in_trade=Decimal("0"),
-    )
-
     svc = OnboardingService(session)
     req = SubmitAllotmentReq(client_id=client.id, model_id=model.id, multiplier=Decimal("2"))
     dto = svc.submit_allotment(req)
@@ -146,9 +133,6 @@ def test_full_write_set_lands_atomically(session):
 
     events = _events_for(session, client.id)
     assert len(events) == 1
-    # Unit 13: client_portfolios is no longer shifted here -- the pre-seeded
-    # make_portfolio row above is untouched (kept only as harmless fixture
-    # setup shared with the other tests in this file).
 
 
 # --- Negative -------------------------------------------------------------------------
@@ -156,7 +140,6 @@ def test_full_write_set_lands_atomically(session):
 
 def test_unknown_model_id_raises_422(session):
     client = make_client(session)
-    make_portfolio(session, client, cash_deposit=Decimal("5000000"))
     svc = OnboardingService(session)
     req = SubmitAllotmentReq(client_id=client.id, model_id=uuid.uuid4(), multiplier=Decimal("1"))
     with pytest.raises(HTTPException) as exc:
@@ -183,8 +166,6 @@ def test_agg_before_read_before_upsert_holds_across_sequential_submits(session):
     model = make_model(session, model_size=Decimal("1000000"))
     client_a = make_client(session, name="Client A")
     client_b = make_client(session, name="Client B")
-    make_portfolio(session, client_a, cash_deposit=Decimal("5000000"))
-    make_portfolio(session, client_b, cash_deposit=Decimal("5000000"))
 
     svc = OnboardingService(session)
     dto_a = svc.submit_allotment(
@@ -203,7 +184,6 @@ def test_agg_before_read_before_upsert_holds_across_sequential_submits(session):
 def test_forced_failure_after_subscription_upsert_rolls_back_everything(session, monkeypatch):
     client = make_client(session)
     model = make_model(session, model_size=Decimal("1000000"))
-    make_portfolio(session, client, cash_deposit=Decimal("5000000"))
 
     svc = OnboardingService(session)
 
@@ -230,7 +210,6 @@ def test_resubscribe_after_full_redemption_with_a_different_account_is_rejected(
     client_ib_accounts.ensure."""
     client = make_client(session)
     model = make_model(session, model_size=Decimal("1000000"))
-    make_portfolio(session, client, cash_deposit=Decimal("10000000"), amount_in_trade=Decimal("0"))
     svc = OnboardingService(session)
     original_ib = make_ib()
 
@@ -292,7 +271,6 @@ def test_resubscribe_after_full_redemption_with_the_same_account_inherits_it(ses
     different-value guard, and the permanent row is simply reused."""
     client = make_client(session)
     model = make_model(session, model_size=Decimal("1000000"))
-    make_portfolio(session, client, cash_deposit=Decimal("10000000"), amount_in_trade=Decimal("0"))
     svc = OnboardingService(session)
     original_ib = make_ib()
 
@@ -355,7 +333,6 @@ def test_new_subscription_from_a_ticket_links_the_ticket(session):
 
     client = make_client(session)
     model = make_model(session, model_size=Decimal("1000000"))
-    make_portfolio(session, client, cash_deposit=Decimal("5000000"))
     ticket = ClientTicket(
         user_id=client.id, reference="TCK-D21", kind=TicketKind.ALLOTMENT,
         model_id=model.id, message="Please allot",

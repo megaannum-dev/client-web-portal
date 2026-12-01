@@ -20,9 +20,8 @@ from app.libs.onboarding.schemas import SubmitRedemptionReq
 from app.libs.onboarding.service import OnboardingService
 from app.models.onboarding import AllotRdmpKind, AllotRdmpStatus
 from app.models.pm import ClientSubscription
-from app.models.post_trade_allocation import ClientPortfolio
 
-from tests.libs.onboarding.conftest import make_client, make_model, make_portfolio, make_subscription
+from tests.libs.onboarding.conftest import make_client, make_model, make_subscription
 
 
 # --- Positive: $300k boundary routing ($300,000 model_size=1 for cent-exact math) ------
@@ -32,7 +31,6 @@ def test_redemption_exactly_300k_routes_to_awaiting_pm(session):
     client = make_client(session)
     model = make_model(session, model_size=Decimal("1"))
     make_subscription(session, client, model, multiplier=Decimal("500000"))
-    make_portfolio(session, client)
 
     svc = OnboardingService(session)
     req = SubmitRedemptionReq(client_id=client.id, model_id=model.id, multiplier=Decimal("300000"))
@@ -45,7 +43,6 @@ def test_redemption_one_dollar_above_300k_routes_to_awaiting_co(session):
     client = make_client(session)
     model = make_model(session, model_size=Decimal("1"))
     make_subscription(session, client, model, multiplier=Decimal("500000"))
-    make_portfolio(session, client)
 
     svc = OnboardingService(session)
     req = SubmitRedemptionReq(client_id=client.id, model_id=model.id, multiplier=Decimal("300001"))
@@ -61,7 +58,6 @@ def test_emergent_redeems_full_current_subscription_regardless_of_requested_mult
     client = make_client(session)
     model = make_model(session, model_size=Decimal("1"))
     make_subscription(session, client, model, multiplier=Decimal("7"))
-    make_portfolio(session, client)
 
     svc = OnboardingService(session)
     req = SubmitRedemptionReq(
@@ -78,7 +74,6 @@ def test_emergent_forces_expected_cash_out_to_t_plus_1_regardless_of_requested_d
     client = make_client(session)
     model = make_model(session, model_size=Decimal("1"))
     make_subscription(session, client, model, multiplier=Decimal("7"))
-    make_portfolio(session, client)
 
     svc = OnboardingService(session)
     far_future = date.today() + timedelta(days=90)
@@ -102,7 +97,6 @@ def test_emergent_does_not_bypass_either_approval_gate(session):
     client = make_client(session)
     model = make_model(session, model_size=Decimal("1"))
     make_subscription(session, client, model, multiplier=Decimal("500000"))
-    make_portfolio(session, client)
 
     svc = OnboardingService(session)
     req = SubmitRedemptionReq(
@@ -119,7 +113,6 @@ def test_redemption_exceeding_current_subscription_raises_422(session):
     client = make_client(session)
     model = make_model(session, model_size=Decimal("1"))
     make_subscription(session, client, model, multiplier=Decimal("5"))
-    make_portfolio(session, client)
 
     svc = OnboardingService(session)
     req = SubmitRedemptionReq(client_id=client.id, model_id=model.id, multiplier=Decimal("6"))
@@ -134,7 +127,6 @@ def test_standard_redemption_with_non_positive_units_raises_422(session, units):
     client = make_client(session)
     model = make_model(session, model_size=Decimal("1"))
     make_subscription(session, client, model, multiplier=Decimal("5"))
-    make_portfolio(session, client)
 
     svc = OnboardingService(session)
     req = SubmitRedemptionReq(client_id=client.id, model_id=model.id, multiplier=units)
@@ -149,7 +141,6 @@ def test_emergent_redemption_ignores_a_zero_requested_multiplier(session):
     client = make_client(session)
     model = make_model(session, model_size=Decimal("1"))
     make_subscription(session, client, model, multiplier=Decimal("7"))
-    make_portfolio(session, client)
 
     svc = OnboardingService(session)
     req = SubmitRedemptionReq(
@@ -162,7 +153,6 @@ def test_emergent_redemption_ignores_a_zero_requested_multiplier(session):
 def test_redemption_with_no_subscription_raises_404(session):
     client = make_client(session)
     model = make_model(session, model_size=Decimal("1"))
-    make_portfolio(session, client)
 
     svc = OnboardingService(session)
     req = SubmitRedemptionReq(client_id=client.id, model_id=model.id, multiplier=Decimal("1"))
@@ -179,7 +169,6 @@ def test_redemption_against_a_zero_unit_subscription_raises_422(session):
     client = make_client(session)
     model = make_model(session, model_size=Decimal("1"))
     make_subscription(session, client, model, multiplier=Decimal("0"))
-    make_portfolio(session, client)
 
     svc = OnboardingService(session)
     req = SubmitRedemptionReq(client_id=client.id, model_id=model.id, multiplier=Decimal("1"))
@@ -195,7 +184,6 @@ def test_emergent_redemption_against_a_zero_unit_subscription_raises_422(session
     client = make_client(session)
     model = make_model(session, model_size=Decimal("1"))
     make_subscription(session, client, model, multiplier=Decimal("0"))
-    make_portfolio(session, client)
 
     svc = OnboardingService(session)
     req = SubmitRedemptionReq(
@@ -225,13 +213,6 @@ def test_submit_never_touches_subscription_or_portfolio(session, multiplier, eme
     client = make_client(session)
     model = make_model(session, model_size=Decimal("1"))
     make_subscription(session, client, model, multiplier=Decimal("500000"))
-    make_portfolio(
-        session,
-        client,
-        cash_deposit=Decimal("123"),
-        amount_in_trade=Decimal("456"),
-        previous_amount_in_trade=Decimal("789"),
-    )
     session.expire_all()
 
     svc = OnboardingService(session)
@@ -242,17 +223,12 @@ def test_submit_never_touches_subscription_or_portfolio(session, multiplier, eme
 
     sub = session.get(ClientSubscription, (client.id, model.id))
     assert sub.multiplier == Decimal("500000")
-    portfolio = session.get(ClientPortfolio, client.id)
-    assert portfolio.cash_deposit == Decimal("123")
-    assert portfolio.amount_in_trade == Decimal("456")
-    assert portfolio.previous_amount_in_trade == Decimal("789")
 
 
 def test_submit_inserts_exactly_one_allotment_row_and_one_event(session):
     client = make_client(session)
     model = make_model(session, model_size=Decimal("1"))
     make_subscription(session, client, model, multiplier=Decimal("5"))
-    make_portfolio(session, client)
 
     svc = OnboardingService(session)
     req = SubmitRedemptionReq(client_id=client.id, model_id=model.id, multiplier=Decimal("2"))
