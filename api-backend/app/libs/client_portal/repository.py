@@ -11,18 +11,12 @@ from __future__ import annotations
 import uuid
 from decimal import Decimal
 
-from sqlalchemy import Row, and_, exists, func, or_
+from sqlalchemy import Row, and_, exists, or_
 from sqlalchemy.orm import Session
 
 from app.models.onboarding import ClientTicket
 from app.models.onboarding import TicketStatus as DbTicketStatus
 from app.models.pm import ClientIbAccount, ClientSubscription, Model, ModelMaterial, ModelStatus
-from app.models.post_trade_allocation import (
-    ClientPortfolio,
-    ClientPortfolioRunDelta,
-    PostTradeAllocation,
-    PostTradeAllocationRun,
-)
 from app.models.users import AdminProfile, ClientProfile, User
 
 
@@ -40,9 +34,6 @@ class ClientPortalRepository:
         )
 
     # ---------- Portfolio (BE-3) ----------
-    def get_portfolio(self, user_id: uuid.UUID) -> ClientPortfolio | None:
-        return self.db.get(ClientPortfolio, user_id)  # DB B-3: may be None
-
     def has_subscription(self, user_id: uuid.UUID, model_id: uuid.UUID) -> bool:
         """True iff this client currently HOLDS units in this model. A full
         redemption floors client_subscriptions.multiplier at 0 rather than
@@ -82,38 +73,6 @@ class ClientPortalRepository:
             .all()
         )
         return rows  # type: ignore[return-value]
-
-    # ---------- Portfolio history (BE-4) ----------
-    def history_delta_rows(self, user_id: uuid.UUID) -> list[tuple[str, Decimal]]:
-        """(month "YYYYMM", delta) for every client_portfolio_run_deltas row of
-        this client, oldest first. No date parsing: substr() on the existing
-        YYYYMMDD token."""
-        month = func.substr(PostTradeAllocationRun.trade_date, 1, 6)
-        rows = (
-            self.db.query(month.label("month"), ClientPortfolioRunDelta.delta)
-            .join(
-                PostTradeAllocationRun, PostTradeAllocationRun.id == ClientPortfolioRunDelta.run_id
-            )
-            .filter(ClientPortfolioRunDelta.user_id == user_id)
-            .order_by(PostTradeAllocationRun.trade_date.asc())
-            .all()
-        )
-        return [(r.month, r.delta) for r in rows]
-
-    def history_per_model_rows(self, user_id: uuid.UUID) -> list[tuple[str, str, Decimal]]:
-        """(month, model_name, allocated) for every post_trade_allocations row
-        of this client, oldest first."""
-        month = func.substr(PostTradeAllocationRun.trade_date, 1, 6)
-        rows = (
-            self.db.query(
-                month.label("month"), PostTradeAllocation.model_name, PostTradeAllocation.allocated
-            )
-            .join(PostTradeAllocationRun, PostTradeAllocationRun.id == PostTradeAllocation.run_id)
-            .filter(PostTradeAllocation.user_id == user_id)
-            .order_by(PostTradeAllocationRun.trade_date.asc())
-            .all()
-        )
-        return [(r.month, r.model_name, r.allocated) for r in rows]
 
     # ---------- Models (BE-5) ----------
     def recommended_models(self, exclude_ids: set[uuid.UUID]) -> list[Model]:
