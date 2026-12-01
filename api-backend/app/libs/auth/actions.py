@@ -13,7 +13,6 @@ class Action(str, enum.Enum):
     ALLOCATION_WRITE = "pm:allocation_write"
     # Post-Trade Allocation — feature 011 (BE-4)
     POST_TRADE_ALLOCATION_VIEW = "mobo:pta_view"
-    POST_TRADE_ALLOCATION_RUN = "mobo:pta_run"
     # Trade Reconciliation — feature 012 (BE-1)
     RECON_VIEW = "mobo:recon_view"
     # EoD Exception Report — feature 015 (BE-6)

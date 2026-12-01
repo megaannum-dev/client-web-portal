@@ -18,7 +18,6 @@ from app.schemas.post_trade_allocation import (
     PtaModelOut,
     PtaRunListEntryOut,
     PtaRunListOut,
-    PtaRunResultOut,
 )
 from pydantic import ValidationError
 
@@ -145,24 +144,6 @@ def test_run_list_entry_round_trips():
 
 def test_run_list_out_empty_runs_list_is_valid():
     assert PtaRunListOut(runs=[]).runs == []
-
-
-def test_run_result_out_wraps_latest_view():
-    view = PostTradeAllocationView.model_validate(EXAMPLE_PAYLOAD)
-    entry = PtaRunListEntryOut(date="2026-06-03", grandTotal=11450000.0)
-    result = PtaRunResultOut(newRuns=[entry], latest=view)
-    dumped = result.model_dump()
-    assert dumped["latest"]["tradeDate"] == "2026-06-03"
-    assert len(dumped["newRuns"]) == 1
-
-
-def test_run_result_out_accepts_empty_new_runs_with_empty_latest():
-    empty_view = PostTradeAllocationView(
-        tradeDate="2026-06-05", grandTotal=0.0, models=[]
-    )
-    result = PtaRunResultOut(newRuns=[], latest=empty_view)
-    assert result.newRuns == []
-    assert result.latest.models == []
 
 
 def test_model_out_and_client_share_out_construct_from_attributes():

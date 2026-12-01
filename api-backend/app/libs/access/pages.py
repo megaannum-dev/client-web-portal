@@ -147,10 +147,7 @@ PAGE_ACTIONS: Final[dict[str, tuple[frozenset[Action], frozenset[Action]]]] = {
     "mobo.recon-overview": (fs(Action.RECON_VIEW), fs()),
     "mobo.trade-reconciliation": (fs(Action.RECON_VIEW), fs()),
     "mobo.commission-tracking": (fs(Action.RECON_VIEW), fs()),
-    "mobo.post-trade-allocation": (
-        fs(Action.POST_TRADE_ALLOCATION_VIEW),
-        fs(Action.POST_TRADE_ALLOCATION_RUN),
-    ),
+    "mobo.post-trade-allocation": (fs(Action.POST_TRADE_ALLOCATION_VIEW), fs()),
     # ---- PM ----
     "pm.model-management": (fs(Action.MODEL_VIEW), fs(Action.MODEL_WRITE)),
     "pm.allocation-matrix": (fs(Action.ALLOCATION_VIEW), fs(Action.ALLOCATION_WRITE)),

@@ -33,9 +33,6 @@ from app.schemas.post_trade_allocation import (
 )
 from tests.conftest import make_admin_stub
 
-EMPTY_VIEW = PostTradeAllocationView(
-    tradeDate="2026-06-05", grandTotal=0.0, models=[]
-)
 SAMPLE_VIEW = PostTradeAllocationView.model_validate(
     {
         "tradeDate": "2026-06-03",
@@ -62,11 +59,6 @@ SAMPLE_VIEW = PostTradeAllocationView.model_validate(
 )
 
 
-class _StubRun:
-    def __init__(self, trade_date="2026-06-03"):
-        self.trade_date = trade_date
-
-
 @pytest.fixture
 def stub_service():
     service = MagicMock()
@@ -74,7 +66,6 @@ def stub_service():
     service.list_runs.return_value = PtaRunListOut(
         runs=[PtaRunListEntryOut(date="2026-06-03", grandTotal=11450000.0)]
     )
-    service.run.return_value = _StubRun()
     return service
 
 
@@ -152,42 +143,7 @@ def test_list_runs_route_passes_include_empty_true(client, stub_service):
     stub_service.list_runs.assert_called_once_with(include_empty=True)
 
 
-def test_post_run_route_200_returns_result_shape(client, stub_service):
-    http, _Session, _user = client
-    resp = http.post("/api/mobo/post-trade-allocation/run", json={})
-    assert resp.status_code == 200, resp.text
-    body = resp.json()
-    assert "newRuns" in body
-    assert body["latest"]["tradeDate"] == "2026-06-03"
-
-
-def test_post_run_route_empty_batch_still_returns_200_with_empty_view(client, stub_service):
-    """D-10 via the router: no unallocated orders -> empty view, never a 404."""
-    http, _Session, _user = client
-    stub_service.run.return_value = _StubRun(trade_date="2026-06-05")
-    stub_service.get_view.return_value = EMPTY_VIEW
-
-    resp = http.post("/api/mobo/post-trade-allocation/run", json={})
-    assert resp.status_code == 200, resp.text
-    assert resp.json()["latest"]["models"] == []
-    assert resp.json()["latest"]["grandTotal"] == 0.0
-
-
-def test_post_run_route_idempotent_second_click_also_200(client, stub_service):
-    http, _Session, _user = client
-    first = http.post("/api/mobo/post-trade-allocation/run", json={})
-    second = http.post("/api/mobo/post-trade-allocation/run", json={})
-    assert first.status_code == 200
-    assert second.status_code == 200
-
-
-def test_post_run_route_body_is_optional(client):
-    http, _Session, _user = client
-    resp = http.post("/api/mobo/post-trade-allocation/run")
-    assert resp.status_code == 200, resp.text
-
-
-# --- Guards: 403 for non-MOBO/non-ADMIN, all three routes -----------------------
+# --- Guards: 403 for non-MOBO/non-ADMIN, both routes -----------------------
 
 
 @pytest.mark.parametrize(
@@ -195,7 +151,6 @@ def test_post_run_route_body_is_optional(client):
     [
         ("GET", "/api/mobo/post-trade-allocation"),
         ("GET", "/api/mobo/post-trade-allocation/runs"),
-        ("POST", "/api/mobo/post-trade-allocation/run"),
     ],
 )
 @pytest.mark.parametrize("role", [AdminRole.RM, AdminRole.PM, AdminRole.COMPLIANCE])
@@ -206,7 +161,7 @@ def test_non_mobo_non_admin_gets_403_on_all_routes(client, method, path, role):
     db.commit()
     db.close()
 
-    resp = http.request(method, path, json={} if method == "POST" else None)
+    resp = http.request(method, path, json=None)
     assert resp.status_code == 403
 
 
@@ -215,7 +170,6 @@ def test_non_mobo_non_admin_gets_403_on_all_routes(client, method, path, role):
     [
         ("GET", "/api/mobo/post-trade-allocation"),
         ("GET", "/api/mobo/post-trade-allocation/runs"),
-        ("POST", "/api/mobo/post-trade-allocation/run"),
     ],
 )
 def test_admin_role_passes_all_routes(client, method, path):
@@ -225,17 +179,15 @@ def test_admin_role_passes_all_routes(client, method, path):
     db.commit()
     db.close()
 
-    resp = http.request(method, path, json={} if method == "POST" else None)
+    resp = http.request(method, path, json=None)
     assert resp.status_code == 200
 
 
-def test_all_three_routes_resolve_in_openapi():
+def test_get_routes_resolve_in_openapi():
     from app.main import app as real_app
 
     paths = real_app.openapi()["paths"]
     assert "/api/mobo/post-trade-allocation" in paths
     assert "/api/mobo/post-trade-allocation/runs" in paths
-    assert "/api/mobo/post-trade-allocation/run" in paths
     assert "get" in paths["/api/mobo/post-trade-allocation"]
     assert "get" in paths["/api/mobo/post-trade-allocation/runs"]
-    assert "post" in paths["/api/mobo/post-trade-allocation/run"]
