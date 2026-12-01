@@ -62,7 +62,7 @@ class PositionDTO(BaseModel):
 
 
 class PortfolioDTO(BaseModel):
-    cash_deposit: float  # client_portfolios.cash_deposit (0 if no row -- DB B-3)
+    cash_deposit: float  # client_portfolios dropped in 0055; served from mock_money until the purge plan
     amount_in_trade: float
     previous_amount_in_trade: float
     total_value: float  # cash_deposit + amount_in_trade

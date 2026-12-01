@@ -38,7 +38,7 @@ class Settings(BaseSettings):
     # once per run() and never re-read, so it cannot drift mid-scan.
     pta_anchor_date: str | None = None
 
-    # IBKR portfolio balance API — replaces the writer-less client_portfolios_* tables
+    # IBKR portfolio balance API — replaces the client_portfolios tables (dropped in 0055; served from mock_money until the purge plan)
     portfolio_api_url: str | None = "http://192.168.0.155:8000" 
     portfolio_api_timeout_seconds: float = 5.0
 

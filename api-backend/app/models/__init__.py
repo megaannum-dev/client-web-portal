@@ -30,13 +30,8 @@ from app.models.pc_data import (  # noqa: F401
     PcTrade,
 )
 from app.models.post_trade_allocation import (  # noqa: F401
-    RunStatus,
-    RunTrigger,
-    PostTradeAllocationRun,
-    PostTradeAllocation,
     CrmPostTradeAllocation,
     CrmPostTradeAllocationCheck,
-    ClientPortfolio,
 )
 from app.models.onboarding import (  # noqa: F401
     ClientOnboarding,

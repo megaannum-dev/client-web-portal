@@ -29,11 +29,6 @@ from app.models.pm import (
     ModelStatus,
     PeriodStatus,
 )
-from app.models.post_trade_allocation import (
-    PostTradeAllocationRun,
-    RunStatus,
-    RunTrigger,
-)
 from app.models.reconciliation import Order
 from app.models.users import Portal, User
 
@@ -229,24 +224,3 @@ def use_archive(*, records=None, empty: tuple = ()) -> None:
     FakeArchive.fills_by_day = {_as_date(t): rows for t, rows in records.items()}
     FakeArchive.empty_days = {_as_date(t) for t in empty}
 
-
-def make_floor_run(session, *, trade_date: str, period) -> PostTradeAllocationRun:
-    """Seed one completed session row so the scan floor reaches back this far.
-
-    The floor is MIN(trade_date) in the ledger (D4); on an empty ledger it
-    collapses to the anchor, so a scan covering several dates needs an oldest
-    date already present. This is the ledger's own bootstrap, not a fixture
-    hack -- in production the first run establishes it the same way.
-    """
-    run = PostTradeAllocationRun(
-        id=uuid.uuid4(),
-        trade_date=trade_date,
-        period_id=period.id,
-        status=RunStatus.COMPLETED.value,
-        trigger=RunTrigger.MANUAL.value,
-        grand_total=Decimal("0"),
-        run_by="floor@example.com",
-    )
-    session.add(run)
-    session.flush()
-    return run
