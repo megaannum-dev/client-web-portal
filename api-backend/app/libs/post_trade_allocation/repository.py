@@ -45,6 +45,32 @@ class PostTradeAllocationRepository:
             .first()
         )
 
+    def newest_document_date(self) -> date | None:
+        """MAX(trade_date) over every stored document."""
+        return self.db.query(func.max(CrmPostTradeAllocation.trade_date)).scalar()
+
+    def latest_documents(self, start: date, end: date) -> list[CrmPostTradeAllocation]:
+        """Highest-version document per trade date in [start, end], oldest date first."""
+        newest = (
+            self.db.query(
+                CrmPostTradeAllocation.trade_date.label("trade_date"),
+                func.max(CrmPostTradeAllocation.version).label("version"),
+            )
+            .filter(CrmPostTradeAllocation.trade_date.between(start, end))
+            .group_by(CrmPostTradeAllocation.trade_date)
+            .subquery()
+        )
+        return (
+            self.db.query(CrmPostTradeAllocation)
+            .join(
+                newest,
+                (CrmPostTradeAllocation.trade_date == newest.c.trade_date)
+                & (CrmPostTradeAllocation.version == newest.c.version),
+            )
+            .order_by(CrmPostTradeAllocation.trade_date)
+            .all()
+        )
+
     def insert_document(self, day: date, version: int, text: str) -> CrmPostTradeAllocation:
         row = CrmPostTradeAllocation(trade_date=day, version=version, document=text)
         self.db.add(row)

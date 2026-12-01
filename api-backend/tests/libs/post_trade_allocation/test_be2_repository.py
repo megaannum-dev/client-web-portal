@@ -14,7 +14,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from app.libs.post_trade_allocation.repository import PostTradeAllocationRepository
-from app.models.post_trade_allocation import CrmPostTradeAllocationCheck
+from app.models.post_trade_allocation import CrmPostTradeAllocation, CrmPostTradeAllocationCheck
 
 
 @pytest.fixture
@@ -61,6 +61,52 @@ def test_latest_document_picks_the_highest_version(repo):
 
 def test_latest_document_none_when_the_day_has_none(repo):
     assert repo.latest_document(date(2026, 6, 3)) is None
+
+
+def test_newest_document_date_is_none_when_empty(repo):
+    assert repo.newest_document_date() is None
+
+
+def test_newest_document_date_is_the_maximum(repo):
+    repo.insert_document(date(2026, 6, 4), 1, "{}")
+    repo.insert_document(date(2026, 6, 3), 1, "{}")
+
+    assert repo.newest_document_date() == date(2026, 6, 4)
+
+
+def test_latest_documents_keeps_only_highest_version_per_date_in_range_ascending(repo):
+    repo.insert_document(date(2026, 6, 5), 1, '{"v": 1}')
+    repo.insert_document(date(2026, 6, 3), 1, '{"v": 1}')
+    repo.insert_document(date(2026, 6, 3), 2, '{"v": 2}')
+    repo.insert_document(date(2026, 6, 4), 3, '{"v": 3}')
+    repo.insert_document(date(2026, 6, 4), 1, '{"v": 1}')
+    repo.insert_document(date(2026, 6, 1), 1, '{"v": 1}')
+
+    rows = repo.latest_documents(date(2026, 6, 3), date(2026, 6, 5))
+
+    assert [(r.trade_date, r.version) for r in rows] == [
+        (date(2026, 6, 3), 2),
+        (date(2026, 6, 4), 3),
+        (date(2026, 6, 5), 1),
+    ]
+
+
+def test_latest_documents_leaves_older_versions_readable(session, repo):
+    repo.insert_document(date(2026, 6, 3), 1, '{"v": 1}')
+    repo.insert_document(date(2026, 6, 3), 2, '{"v": 2}')
+
+    repo.latest_documents(date(2026, 6, 3), date(2026, 6, 3))
+
+    versions = session.query(CrmPostTradeAllocation.version).order_by(CrmPostTradeAllocation.version).all()
+    assert [v[0] for v in versions] == [1, 2]
+
+
+def test_insert_document_stores_the_given_version_matching_the_document(repo):
+    doc = {"version": 4}
+
+    row = repo.insert_document(date(2026, 6, 3), doc["version"], json.dumps(doc))
+
+    assert row.version == json.loads(row.document)["version"] == 4
 
 
 def test_insert_document_returns_a_row_with_an_id(repo):
