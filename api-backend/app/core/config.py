@@ -31,9 +31,6 @@ class Settings(BaseSettings):
     storage_root_ic_notes: str | None = None  # default: {storage_root}/ic_notes
     storage_root_sop: str | None = None  # default: {storage_root}/sop
 
-    # Post-trade allocation — orders with no model name are attributed to this model
-    pta_default_model_name: str = "Zero"
-
     # Newest trading day the allocation scan may reach, as YYYYMMDD. Left
     # unset it resolves to the newest day the IB flex archive holds records
     # for, so allocation never runs ahead of the source data it allocates.

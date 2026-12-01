@@ -1,16 +1,15 @@
-"""Post-trade allocation service — BE-1 scaffold.
+"""Post-trade allocation service.
 
-PostTradeAllocationService owns all business logic: the 5-step run() (BE-3),
-GET-path view assembly (BE-6). Method bodies land in those later units.
+run() generates the CRM's daily `post_trade_allocation` contract document for every
+trading day that has none yet. The GET path serves mock money data (mock_money.py).
 """
 
 from __future__ import annotations
 
+import json
 import logging
-import uuid
-from collections import defaultdict
+from collections import Counter
 from datetime import date, datetime, timedelta
-from decimal import ROUND_HALF_UP, Decimal
 from zoneinfo import ZoneInfo
 
 from sqlalchemy.orm import Session
@@ -19,14 +18,14 @@ from app.core.config import get_settings
 from app.core.flex_query import FlexUnavailable, StoredFetcher
 from app.core.ib_ingest import archived_days
 from app.libs.mock_money import mock_pta_history, mock_pta_runs, mock_pta_view
-from app.libs.post_trade_allocation.repository import PostTradeAllocationRepository
-from app.models.pm import AllocationModelSnapshot, AllocationPeriod, Model
-from app.models.post_trade_allocation import (
-    PostTradeAllocationRun,
-    RunStatus,
-    RunTrigger,
+from app.libs.post_trade_allocation import document
+from app.libs.post_trade_allocation.contract import (
+    US_HOLIDAYS,
+    Context,
+    check_issues,
+    status_of,
 )
-from app.models.reconciliation import Order
+from app.libs.post_trade_allocation.repository import PostTradeAllocationRepository
 from app.schemas.post_trade_allocation import (
     PostTradeAllocationView,
     PtaHistoryOut,
@@ -35,7 +34,6 @@ from app.schemas.post_trade_allocation import (
 
 logger = logging.getLogger(__name__)
 
-ZERO = Decimal("0")
 _NY = ZoneInfo("America/New_York")
 
 
@@ -44,59 +42,50 @@ class PostTradeAllocationService:
         self.db = db
         self.repo = PostTradeAllocationRepository(db)
 
-    def run(
-        self, *, trigger: RunTrigger, actor: str | None
-    ) -> PostTradeAllocationRun | None:
-        """Allocate every trading day that still needs it, oldest first.
+    def run(self) -> list[tuple[date, int]]:
+        """Generate a document for every trading day that has none, oldest first.
 
-        Anchored on trade_date, not on unallocated orders: the runs ledger
-        (one session row per date since 0044) is the sole record of which
-        dates are done, so the scan asks "which weekdays between the floor
-        and the anchor have no run, or a failed one". That makes the ledger
-        consecutive -- a day with no trades gets an EMPTY row rather than
-        silently not existing.
+        Pending = weekdays in [floor, anchor], not US holidays, with no document
+        yet. Floor is the earliest stored document, or the anchor itself on a
+        first run (one date, not all of history). A day whose statement is not
+        archived yet stays pending and is retried next run.
 
-        Returns the newest run written, or None when there was nothing to do
-        (including a fresh install whose archive is still empty).
-
-        D-3 (safety-critical): the net traded amount per model is
-        SUM(orders.proceeds), SIGNED. Never abs(); never SUM(|amount|). A
-        losing day must produce a negative `traded`, which flows unmodified
-        through the pro-rata split into every client's `allocated` and into
-        their running portfolio balance (which can therefore DECREASE).
+        Returns [(trade_date, version)] for the documents written.
         """
+        settings = get_settings()
+        if len(settings.ib_accounts) != 1:
+            raise RuntimeError(
+                f"PTA needs exactly one FA master in settings.ib_accounts, got {sorted(settings.ib_accounts)}"
+            )
+        fa_master, sub_accounts = next(iter(settings.ib_accounts.items()))
+        accounts = set(sub_accounts)
+
         anchor = self._resolve_anchor()
         if anchor is None:
-            # No source data at all -- a fresh install, not an error. Writing
-            # an EMPTY run for today would assert "nothing traded today",
-            # which is exactly the claim we cannot make without a statement.
-            logger.info("PTA: no archived IB statements; nothing to allocate")
-            return None
+            # No source data at all -- a fresh install, not an error.
+            logger.info("PTA: no archived IB statements; nothing to generate")
+            return []
 
-        period = self._require_confirmed_period()
-        newest = None
-        for trade_date in self._pending_dates(anchor):
-            run = self._run_one_date(trade_date, period=period, trigger=trigger, actor=actor)
-            if run is not None:
-                newest = run
-        return newest
+        out: list[tuple[date, int]] = []
+        for day in self._pending_dates(anchor):
+            written = self._run_one_date(day, fa_master, accounts)
+            if written is not None:
+                out.append((day, written))
+        return out
 
     # --- run() helpers -------------------------------------------------------
 
     def _resolve_anchor(self) -> str | None:
         """Newest trading day the scan may reach, as YYYYMMDD.
 
-        PTA_ANCHOR_DATE when set, else the newest day the IB flex archive
-        holds a statement for -- so allocation never runs ahead of its source.
-        An EMPTY statement counts: it is positive evidence nothing traded, and
-        _run_one_date writes it an EMPTY row. Anchoring on days-with-records
-        instead (StoredFetcher.days()) left every quiet day after the last
-        trading day un-run until trades next landed, so the ledger stalled.
-        Returns None when neither is available (empty archive, no override);
-        archived_days() is [] then and a bare max([]) would raise.
+        PTA_ANCHOR_DATE when set, else the newest day the IB flex archive holds
+        a statement for -- so generation never runs ahead of its source. An
+        EMPTY statement counts: it is positive evidence nothing traded.
+        Returns None when neither is available (archived_days() is [] and a
+        bare max([]) would raise).
 
-        Read ONCE per run() and passed down as a parameter, never re-read, so
-        a statement landing mid-scan cannot move the target.
+        Read ONCE per run() and passed down, so a statement landing mid-scan
+        cannot move the target.
         """
         configured = get_settings().pta_anchor_date
         if configured:
@@ -104,243 +93,75 @@ class PostTradeAllocationService:
         days = archived_days()
         return max(days).strftime("%Y%m%d") if days else None
 
-    def _require_confirmed_period(self) -> AllocationPeriod:
-        """The split basis. post_trade_allocation_runs.period_id is NOT NULL,
-        so no run row of any status can be written without one."""
-        period = self.repo.latest_confirmed_period()
-        if period is None:
-            raise RuntimeError(
-                "No confirmed allocation period exists; cannot create a run "
-                "(post_trade_allocation_runs.period_id is NOT NULL)"
-            )
-        return period
-
-    def _pending_dates(self, anchor: str) -> list[str]:
-        """Weekdays in [floor, anchor] with no run, or a failed one, oldest first.
-
-        Floor is MIN(trade_date) in the ledger, or the anchor itself when the
-        ledger is empty (D4) -- a first-ever run covers one date, it does not
-        sweep in all of history.
-
-        Weekdays only (D2): the ingest job runs Mon-Fri, so a weekend without
-        a statement is expected rather than a gap. Oldest first because the
-        portfolio balance is a running total, so write order is chain order.
-        """
-        floor = self.repo.earliest_run_date() or anchor
-        if floor > anchor:
-            return []
-        status_by_date = self.repo.run_status_by_trade_date()
-        out = []
-        day = datetime.strptime(floor, "%Y%m%d").date()
+    def _pending_dates(self, anchor: str) -> list[date]:
+        """Trading days (weekday, not a US holiday) in [floor, anchor] with no document."""
         last = datetime.strptime(anchor, "%Y%m%d").date()
+        floor = self.repo.earliest_document_date() or last
+        if floor > last:
+            return []
+        have = self.repo.document_dates(floor, last)
+        out = []
+        day = floor
         while day <= last:
-            if day.weekday() < 5:
-                token = day.strftime("%Y%m%d")
-                if status_by_date.get(token) in (None, RunStatus.FAILED.value):
-                    out.append(token)
+            if day.weekday() < 5 and day not in US_HOLIDAYS and day not in have:
+                out.append(day)
             day += timedelta(days=1)
         return out
 
-    def _run_one_date(
-        self,
-        trade_date: str,
-        *,
-        period: AllocationPeriod,
-        trigger: RunTrigger,
-        actor: str | None,
-    ) -> PostTradeAllocationRun | None:
-        """One date, one transaction.
+    def _run_one_date(self, day: date, fa_master: str, accounts: set[str]) -> int | None:
+        """One date, one transaction. Returns the new version, or None when
+        nothing was written (statement unavailable, or content unchanged).
 
-        Per-date commits matter twice over: a FAILED row must survive to be
-        the retry marker (a rollback would erase the very thing that brings
-        the date back), and one bad date must not undo the dates already
-        allocated earlier in this same scan.
+        One bad date must not undo the dates already generated earlier in this
+        same scan, hence per-date commits.
         """
+        try:
+            rows = StoredFetcher().fetch(day).fills
+        except FlexUnavailable:
+            logger.warning("PTA: no stored IB statement for %s; will retry next run", day)
+            return None
         try:
             with self.db.begin_nested():
-                self.repo.reset_portfolio_cache()
-                self.repo.delete_run_for_date(trade_date)  # clear a prior FAILED marker
-
-                if not self._has_records(trade_date):
-                    status, total = self._no_record_status(trade_date)
-                    run = self.repo.create_run(
-                        trade_date=trade_date,
-                        period_id=period.id,
-                        status=status,
-                        trigger=trigger.value,
-                        grand_total=total,
-                        run_by=actor,
-                    )
-                    self.db.commit()
-                    return run
-
-                orders = self.repo.orders_for_trade_date(trade_date)
-                if not orders:
-                    run = self.repo.create_run(
-                        trade_date=trade_date,
-                        period_id=period.id,
-                        status=RunStatus.EMPTY.value,
-                        trigger=trigger.value,
-                        grand_total=ZERO,
-                        run_by=actor,
-                    )
-                    self.db.commit()
-                    return run
-
-                run = self._allocate(
-                    trade_date, orders, period=period, trigger=trigger, actor=actor
-                )
-                self.db.commit()
-                return run
+                version = self._generate(day, rows, fa_master, accounts)
+            self.db.commit()
+            return version
         except Exception:
             self.db.rollback()
-            logger.exception("PTA: allocation failed for %s", trade_date)
+            logger.exception("PTA: document generation failed for %s", day)
             raise
 
-    def _has_records(self, trade_date: str) -> bool:
-        """Does the IB archive hold trade records for this day?
+    def _generate(self, day: date, rows: list[dict], fa_master: str, accounts: set[str]) -> int | None:
+        latest = self.repo.latest_document(day)
+        previous = json.loads(latest.document) if latest else None
+        doc = document.build(rows, trade_date=day, fa_master=fa_master, previous=previous)
+        if previous and document.content_key(doc) == document.content_key(previous):
+            return None  # same statement content: nothing new to write
 
-        days() lists exactly the days whose stored statement carries records,
-        so a date missing from it has nothing to allocate -- either because
-        IB delivered an empty statement or because it delivered none at all.
-        _no_record_status tells those two apart.
-        """
-        day = datetime.strptime(trade_date, "%Y%m%d").date()
-        return day in set(StoredFetcher().days())
-
-    def _no_record_status(self, trade_date: str) -> tuple[str, Decimal | None]:
-        """EMPTY when IB delivered a statement showing no trades; FAILED when
-        it delivered nothing at all.
-
-        This is the whole point of the fetch-layer split: an empty statement
-        is positive evidence that nothing traded, so the date is DONE and
-        must not be retried forever. A missing statement means we do not know
-        what happened, so the date stays pending and comes back next scan
-        (D7). FAILED carries a NULL grand_total -- zero would be a claim.
-        """
-        day = datetime.strptime(trade_date, "%Y%m%d").date()
+        row = self.repo.insert_document(day, doc["version"], json.dumps(doc, ensure_ascii=False))
+        # The checker records a verdict; it never blocks the insert.
         try:
-            StoredFetcher().fetch(day)
-        except FlexUnavailable:
-            return RunStatus.FAILED.value, None
-        return RunStatus.EMPTY.value, ZERO
-
-    def _allocate(
-        self,
-        trade_date: str,
-        orders: list[Order],
-        *,
-        period: AllocationPeriod,
-        trigger: RunTrigger,
-        actor: str | None,
-    ) -> PostTradeAllocationRun:
-        """Write one session row for this date plus its per-model cells."""
-        snapshots = self.repo.snapshots_for_period(period.id)
-        by_model = defaultdict(list)
-        for snap in snapshots:
-            by_model[snap.model_id].append(snap)
-
-        agg, model_acct = self._aggregate(orders)
-        run = self.repo.create_run(
-            trade_date=trade_date,
-            period_id=period.id,
-            status=RunStatus.COMPLETED.value,
-            trigger=trigger.value,
-            grand_total=sum(agg.values(), ZERO),  # signed day total across models
-            run_by=actor,
-        )
-
-        # Accumulated across ALL models before a single write:
-        # daily_client_portfolios is keyed (run_id, user_id), and there is now
-        # one run per DATE, so a client subscribed to two models that both
-        # traded today would collide on a per-model write. Their allocations
-        # net into one balance row for the day, which is what the balance
-        # means anyway.
-        day_deltas: dict = defaultdict(lambda: ZERO)
-        for model_name, traded in sorted(agg.items()):
-            model = self.repo.model_by_name(model_name)
-            if model is None:
-                # Unresolvable model name: the run row still records the
-                # traded amount, but nothing can be split without a model.
-                logger.warning(
-                    "PTA: %s has orders for unknown model %r; no cells written",
-                    trade_date,
-                    model_name,
+            with self.db.begin_nested():
+                ctx = Context(
+                    fa_master, accounts, US_HOLIDAYS, today=datetime.now(_NY).date(), previous=previous
                 )
-                continue
-            cells = by_model.get(model.id, [])
-            units_total = sum((c.multiplier for c in cells), ZERO)
-            cell_rows, deltas = self._split(
-                traded=traded,
-                units_total=units_total,
-                cells=cells,
-                model=model,
-                # models.master_ib_account is the source of truth for the
-                # account a model trades through; the first-order accountId
-                # is only a fallback while the column is still nullable.
-                model_acct=model.master_ib_account or model_acct[model_name],
-                run_id=run.id,
+                errors, warnings = check_issues(doc, ctx, signed=False)
+                status = status_of(errors, warnings)
+                self.repo.insert_check(
+                    row.id, status, [e.as_dict() for e in errors], [w.as_dict() for w in warnings]
+                )
+            warn_counts = Counter(w.code for w in warnings)
+            logger.log(
+                logging.ERROR if status == "rejected" else logging.INFO,
+                "PTA %s v%s check=%s errors=%s warnings=%s",
+                day,
+                doc["version"],
+                status,
+                [e.code for e in errors],
+                [f"{c}x{n}" for c, n in warn_counts.items()],
             )
-            self.repo.write_cells(cell_rows)
-            for user_id, delta in deltas.items():
-                day_deltas[user_id] += delta  # signed (D-3)
-
-        self.repo.upsert_portfolio_deltas(dict(day_deltas), run.id, trade_date)
-
-        # This date may have been filled BEHIND dates already allocated (a
-        # failed fetch retried once the statement arrived), and the balance is
-        # a running total, so every later row for these users is now stale.
-        self.repo.rechain_balances(set(day_deltas), trade_date)
-        return run
-
-    def _aggregate(self, orders):
-        """Net proceeds per model for one date -- SIGNED (D-3), never abs()."""
-        agg = defaultdict(lambda: ZERO)
-        model_acct = {}
-        default_model_name = get_settings().pta_default_model_name
-        for o in orders:
-            model_name = (o.model or "").strip() or default_model_name
-            agg[model_name] += o.proceeds or ZERO  # signed -- no abs(), no |amount|
-            model_acct.setdefault(model_name, o.accountId)
-        return dict(agg), model_acct
-
-    def _split(
-        self,
-        *,
-        traded: Decimal,
-        units_total: Decimal,
-        cells: list[AllocationModelSnapshot],
-        model: Model,
-        model_acct: str | None,
-        run_id: uuid.UUID,
-    ) -> tuple[list[dict], dict[uuid.UUID, Decimal]]:
-        """Step 3/4 math: pro-rata split, SIGNED. No abs() anywhere."""
-        cell_rows: list[dict] = []
-        deltas: dict[uuid.UUID, Decimal] = {}
-        for c in cells:
-            allocated = traded * c.multiplier / units_total if units_total else ZERO
-            pct = (
-                (c.multiplier / units_total * 100).quantize(Decimal("0.001"), ROUND_HALF_UP)
-                if units_total
-                else ZERO
-            )
-            cell_rows.append(
-                {
-                    "run_id": run_id,
-                    "model_id": model.id,
-                    "user_id": c.user_id,
-                    "model_traded": traded,
-                    "units": c.multiplier,
-                    "units_total": units_total,
-                    "allocated": allocated,
-                    "pct": pct,
-                    "ib_account": c.ib_account,
-                    "model_name": model.name,
-                    "model_acct": model_acct,
-                }
-            )
-            deltas[c.user_id] = deltas.get(c.user_id, ZERO) + allocated  # signed
-        return cell_rows, deltas
+        except Exception:
+            logger.exception("PTA %s v%s: checker failed; document kept without a check row", day, doc["version"])
+        return doc["version"]
 
     # --- GET path: mock money data (see app/libs/mock_money.py) ---------------
     def get_view(self, trade_date: str | None = None) -> PostTradeAllocationView | None:
@@ -366,5 +187,3 @@ class PostTradeAllocationService:
 def _format_date(trade_date: str) -> str:
     """YYYYMMDD -> YYYY-MM-DD wire format (D-6)."""
     return f"{trade_date[0:4]}-{trade_date[4:6]}-{trade_date[6:8]}"
-
-

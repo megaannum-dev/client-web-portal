@@ -87,12 +87,12 @@ def _ingest_days(today: date, failed: set[date] = frozenset()) -> list[date]:
     refreshing the archived XML itself, which the unconditional `today`
     re-fetch below preserves.
 
-    `failed` (dates whose PTA run is FAILED) are added too, however old, when
-    their statement file is missing: a FAILED run means allocation found no
-    statement for that date, so fetching it is what lets the allocation run
-    that follows succeed. A FAILED date that already has a file needs no
-    fetch -- the run retries it by itself. FAILED dates older than 365 days
-    are skipped: IB Flex cannot serve them.
+    `failed` (trading days with no PTA document yet) are added too, however
+    old, when their statement file is missing: with no file the generator had
+    nothing to build from, so fetching it is what lets the run that follows
+    succeed. A day that already has a file needs no fetch -- the run retries
+    it by itself. Days older than 365 days are skipped: IB Flex cannot serve
+    them.
     """
     from app.core.ib_ingest import archived_days
 
@@ -139,7 +139,7 @@ async def _ingest_window(today: date) -> None:
     from app.core.flex_query import FlexUnavailable
     from app.core.ib_ingest import IngestFailed, MarketStillOpen, ingest_day
 
-    for day in _ingest_days(today, _failed_run_days()):
+    for day in _ingest_days(today, _missing_document_days()):
         try:
             # Synchronous HTTP download + full XML parse + batched inserts --
             # off the event loop or it blocks every API request and the
@@ -157,58 +157,65 @@ async def _ingest_window(today: date) -> None:
             logger.exception("PTA scheduler: unexpected error ingesting %s", day)
 
 
-def _failed_run_days() -> set[date]:
-    """Trade dates whose PTA run is FAILED. Never raises: a DB hiccup here
-    must not stop the regular ingest, it just skips the re-fetch this tick."""
+def _missing_document_days() -> set[date]:
+    """Trading days after the earliest stored document and before today (NY)
+    that have no document, within the 365-day horizon. No documents at all ->
+    none (never re-fetch a year of pre-go-live days). Never raises: a DB
+    hiccup here must not stop the regular ingest, it just skips the re-fetch
+    this tick."""
     from app.core.database import SessionLocal
+    from app.libs.post_trade_allocation.contract import US_HOLIDAYS
     from app.libs.post_trade_allocation.repository import PostTradeAllocationRepository
-    from app.models.post_trade_allocation import RunStatus
 
     db = SessionLocal()
     try:
-        statuses = PostTradeAllocationRepository(db).run_status_by_trade_date()
-        return {
-            datetime.strptime(t, "%Y%m%d").date()
-            for t, status in statuses.items()
-            if status == RunStatus.FAILED.value
-        }
+        repo = PostTradeAllocationRepository(db)
+        first = repo.earliest_document_date()
+        if first is None:
+            return set()
+        today = datetime.now(tz=ZoneInfo(PTA_SCHEDULER_TZ)).date()
+        start = max(first + timedelta(days=1), today - timedelta(days=365))
+        have = repo.document_dates(start, today)
+        out: set[date] = set()
+        d = start
+        while d < today:
+            if d.weekday() < 5 and d not in US_HOLIDAYS and d not in have:
+                out.add(d)
+            d += timedelta(days=1)
+        return out
     except Exception:
-        logger.exception("PTA scheduler: could not read FAILED runs; skipping their re-fetch")
+        logger.exception("PTA scheduler: could not read missing documents; skipping their re-fetch")
         return set()
     finally:
         db.close()
 
 
 async def _run_scheduled() -> None:
-    # Ingest strictly before the allocation run opens its DB session: the run
-    # reads unallocated_orders(after=period.confirmed_at) from `orders`, and
-    # flex_import.load commits its own engine.begin() transaction, so this
-    # ordering keeps the run's REPEATABLE READ snapshot from ever opening in
-    # front of the ingest's commit.
+    # Ingest strictly before the document run opens its DB session, so the
+    # run's REPEATABLE READ snapshot never opens in front of the ingest's commit.
     if IB_INGEST_ENABLED:
         tz = ZoneInfo(PTA_SCHEDULER_TZ)
         await _ingest_window(datetime.now(tz=tz).date())
 
     if not PTA_SCHEDULER_ENABLED:
-        logger.info("PTA scheduler: allocation run skipped (PTA_SCHEDULER_ENABLED=false)")
+        logger.info("PTA scheduler: document run skipped (PTA_SCHEDULER_ENABLED=false)")
         return
 
     from app.core.database import SessionLocal
     from app.libs.post_trade_allocation.service import PostTradeAllocationService
-    from app.models.post_trade_allocation import RunTrigger
 
     db = SessionLocal()
     try:
         # Synchronous service call -- off the event loop, same reason as the
-        # ingest above. Pre-existing problem, unnoticed only because this run
-        # ships disabled by default; fixed here alongside the ingest.
-        run = await asyncio.to_thread(
-            PostTradeAllocationService(db).run, trigger=RunTrigger.SCHEDULED, actor=None
-        )
-        if run is None:
-            logger.info("PTA scheduler: nothing to allocate (every date up to the anchor has a run)")
+        # ingest above.
+        generated = await asyncio.to_thread(PostTradeAllocationService(db).run)
+        if not generated:
+            logger.info("PTA scheduler: nothing to generate (every trading day up to the anchor has a document)")
         else:
-            logger.info("PTA scheduler: run completed (newest trade_date=%s)", run.trade_date)
+            logger.info(
+                "PTA scheduler: run completed (%s)",
+                ", ".join(f"{d} v{v}" for d, v in generated),
+            )
     except Exception:
         db.rollback()
         logger.exception("PTA scheduler: run failed")
