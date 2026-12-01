@@ -1,15 +1,17 @@
 """Post-trade allocation service.
 
 run() generates the CRM's daily `post_trade_allocation` contract document for every
-trading day that has none yet. The GET path serves mock money data (mock_money.py).
+trading day that has none yet. The GET path serves traded amounts from the stored documents.
 """
 
 from __future__ import annotations
 
 import json
 import logging
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
+from decimal import ROUND_HALF_UP, Decimal
+from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from sqlalchemy.orm import Session
@@ -17,7 +19,7 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.core.flex_query import FlexUnavailable, StoredFetcher
 from app.core.ib_ingest import archived_days
-from app.libs.mock_money import mock_pta_history, mock_pta_runs, mock_pta_view
+from app.libs.client_ib_accounts import owner_by_account
 from app.libs.post_trade_allocation import document
 from app.libs.post_trade_allocation.contract import (
     US_HOLIDAYS,
@@ -26,9 +28,15 @@ from app.libs.post_trade_allocation.contract import (
     status_of,
 )
 from app.libs.post_trade_allocation.repository import PostTradeAllocationRepository
+from app.models.pm import ClientSubscription, Model
+from app.models.users import ClientProfile, User
 from app.schemas.post_trade_allocation import (
     PostTradeAllocationView,
+    PtaClientShareOut,
+    PtaHistoryEntryOut,
     PtaHistoryOut,
+    PtaModelOut,
+    PtaRunListEntryOut,
     PtaRunListOut,
 )
 
@@ -163,25 +171,128 @@ class PostTradeAllocationService:
             logger.exception("PTA %s v%s: checker failed; document kept without a check row", day, doc["version"])
         return doc["version"]
 
-    # --- GET path: mock money data (see app/libs/mock_money.py) ---------------
+    # --- GET path: read the stored documents ---------------------------------
     def get_view(self, trade_date: str | None = None) -> PostTradeAllocationView | None:
-        """GET /post-trade-allocation?date=. No date -> newest mock run day."""
+        """GET /post-trade-allocation?date=. No date -> newest documented day."""
         if trade_date is None:
-            return mock_pta_view(date.fromisoformat(self.list_runs().runs[0].date))
-        try:
-            return mock_pta_view(datetime.strptime(trade_date.replace("-", ""), "%Y%m%d").date())
-        except ValueError:
-            return None  # router renders its empty view
+            day = self.repo.newest_document_date()
+        else:
+            try:
+                day = datetime.strptime(trade_date.replace("-", ""), "%Y%m%d").date()
+            except ValueError:
+                return None  # router renders its empty view
+        row = self.repo.latest_document(day) if day else None
+        if row is None:
+            return None
+        by_model = self._by_model(row, owner_by_account(self.db))
+        real = {UUID(k) for k in by_model if k != _UNASSIGNED}
+        models = {m.id: m for m in self.db.query(Model).filter(Model.id.in_(real))} if real else {}
+        names = self._client_names({uid for accts in by_model.values() for uid, _ in accts if uid})
+        units = {
+            (s.user_id, s.model_id): s.multiplier
+            for s in self.db.query(ClientSubscription).filter(ClientSubscription.model_id.in_(real))
+        } if real else {}
+
+        out: list[PtaModelOut] = []
+        for key, accts in by_model.items():
+            traded = sum(accts.values(), ZERO)
+            if key == _UNASSIGNED:
+                out.append(PtaModelOut(id=key, name="Unassigned", acct="", traded=float(traded),
+                                       unitsTotal=0, clientShares=[]))
+                continue
+            per_client: dict[UUID, Decimal] = defaultdict(lambda: ZERO)
+            for (uid, _), amount in accts.items():
+                per_client[uid] += amount
+            shares = [
+                PtaClientShareOut(
+                    clientId=str(uid),
+                    name=names.get(uid, str(uid)),
+                    units=float(units.get((uid, UUID(key)), ZERO)),
+                    allocated=float(allocated),
+                    pct=int((allocated / traded * 100).quantize(Decimal("1"), ROUND_HALF_UP)) if traded else 0,
+                )
+                for uid, allocated in per_client.items()
+            ]
+            shares.sort(key=lambda c: c.name)
+            m = models[UUID(key)]
+            out.append(PtaModelOut(id=key, name=m.name, acct=m.master_ib_account or "", traded=float(traded),
+                                   unitsTotal=sum(s.units for s in shares), clientShares=shares))
+        out.sort(key=lambda m: m.name)
+        return PostTradeAllocationView(
+            tradeDate=day.isoformat(),
+            grandTotal=float(sum((Decimal(str(m.traded)) for m in out), ZERO)),
+            models=out,
+        )
 
     def list_runs(self, include_empty: bool = False) -> PtaRunListOut:
         """GET /post-trade-allocation/runs — feeds the DateControl dropdown."""
-        return mock_pta_runs(datetime.now(_NY).date(), include_empty)
+        first, last = self.repo.earliest_document_date(), self.repo.newest_document_date()
+        if first is None:
+            return PtaRunListOut(runs=[])
+        owners = owner_by_account(self.db)
+        rows = self.repo.latest_documents(first, last)
+        runs = [
+            PtaRunListEntryOut(date=r.trade_date.isoformat(), grandTotal=float(_total(self._by_model(r, owners))))
+            for r in reversed(rows)
+            if include_empty or json.loads(r.document).get("fill_count")
+        ]
+        return PtaRunListOut(runs=runs)
 
     def get_history(
         self, from_date: date, to_date: date, model_id: str | None = None
     ) -> PtaHistoryOut:
-        # ponytail: model_id is accepted for wire parity; the mock series is all-models.
-        return mock_pta_history(from_date, to_date)
+        owners = owner_by_account(self.db)
+        series = []
+        for r in self.repo.latest_documents(from_date, to_date):
+            by_model = self._by_model(r, owners)
+            keys = by_model if model_id is None else [model_id]
+            pnl = sum((sum(by_model.get(k, {}).values(), ZERO) for k in keys), ZERO)
+            series.append(PtaHistoryEntryOut(date=r.trade_date.isoformat(), pnl=float(pnl)))
+        return PtaHistoryOut(series=series)
+
+    # --- GET helpers ---------------------------------------------------------
+
+    def _by_model(self, row, owners) -> dict[str, dict[tuple[UUID | None, str], Decimal]]:
+        """One document -> {model key: {(user_id, account): signed proceeds}}.
+
+        Only execution lines count; SELL is +, BUY is -; commission excluded.
+        Accounts nobody owns land under the synthetic "unassigned" model.
+        """
+        # ponytail: all USD assumed; split by instrument.currency when non-USD trades appear.
+        out: dict[str, dict[tuple[UUID | None, str], Decimal]] = {}
+        for f in json.loads(row.document).get("fills", []):
+            inst = f.get("instrument") or {}
+            qty, price, mult = f.get("quantity"), f.get("price"), inst.get("multiplier")
+            if f.get("line_type") != "execution" or None in (qty, price, mult):
+                continue
+            sign = 1 if f.get("side") == "SELL" else -1
+            amount = sign * Decimal(str(qty)) * Decimal(str(price)) * Decimal(str(mult))
+            account = f.get("ib_account") or ""
+            owner = owners.get(account)
+            key, uid = (str(owner[1]), owner[0]) if owner else (_UNASSIGNED, None)
+            cell = out.setdefault(key, {})
+            cell[(uid, account)] = cell.get((uid, account), ZERO) + amount
+        return out
+
+    def _client_names(self, user_ids: set[UUID]) -> dict[UUID, str]:
+        """ClientProfile.name, else email, else the id."""
+        if not user_ids:
+            return {}
+        rows = (
+            self.db.query(User.id, User.email, ClientProfile.name)
+            .outerjoin(ClientProfile, ClientProfile.user_id == User.id)
+            .filter(User.id.in_(user_ids))
+            .all()
+        )
+        return {uid: (name or email or str(uid)) for uid, email, name in rows}
+
+
+_UNASSIGNED = "unassigned"
+ZERO = Decimal("0")
+
+
+def _total(by_model: dict) -> Decimal:
+    return sum((sum(a.values(), ZERO) for a in by_model.values()), ZERO)
 
 
 def _format_date(trade_date: str) -> str:
