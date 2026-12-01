@@ -108,9 +108,9 @@ def test_start_scheduler_returns_task_when_enabled(monkeypatch):
     asyncio.run(_run())
 
 
-def test_start_scheduler_default_is_disabled_without_env_override():
-    # Import-time default per the contract: PTA_SCHEDULER_ENABLED defaults False.
-    assert sched.PTA_SCHEDULER_ENABLED is False
+def test_start_scheduler_default_is_enabled_without_env_override():
+    # The scheduler is the only document trigger, so PTA_SCHEDULER_ENABLED defaults True.
+    assert sched.PTA_SCHEDULER_ENABLED is True
 
 
 # --- Tick loop: fires exactly once at the matching minute/day ------------------

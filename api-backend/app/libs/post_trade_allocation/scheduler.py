@@ -2,10 +2,10 @@
 
 Env-gated weekday auto-run job, mirroring app/libs/allocation_matrix/scheduler.py.
 Two independent gates: IB_INGEST_ENABLED (default true) and
-PTA_SCHEDULER_ENABLED (default false) -- the loop starts if either is on, and
-each half of _run_scheduled checks its own flag. The manual POST route (BE-7)
-never imports from or checks this module — its availability is unconditional
-(D-8).
+PTA_SCHEDULER_ENABLED (default true) -- the loop starts if either is on, and
+each half of _run_scheduled checks its own flag. This scheduler is the only
+trigger of the daily post_trade_allocation document (the manual run route was
+removed).
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ def _env_bool(name: str, default: bool) -> bool:
     return os.getenv(name, str(default)).strip().lower() in ("1", "true", "yes")
 
 
-PTA_SCHEDULER_ENABLED = _env_bool("PTA_SCHEDULER_ENABLED", False)
+PTA_SCHEDULER_ENABLED = _env_bool("PTA_SCHEDULER_ENABLED", True)
 IB_INGEST_ENABLED = _env_bool("IB_INGEST_ENABLED", True)
 PTA_SCHEDULER_TIME = os.getenv("PTA_SCHEDULER_TIME", "18:00")
 PTA_SCHEDULER_TZ = os.getenv("PTA_SCHEDULER_TZ", "America/New_York")
@@ -225,11 +225,10 @@ async def _run_scheduled() -> None:
 
 def start_scheduler() -> asyncio.Task | None:  # type: ignore[type-arg]
     """Registered from app/main.py lifespan. Starts when IB_INGEST_ENABLED
-    (default true) or PTA_SCHEDULER_ENABLED (default false) is set; no-ops
+    (default true) or PTA_SCHEDULER_ENABLED (default true) is set; no-ops
     (returns None) only when both are false. Gated separately so disabling
-    the allocation run for a day never silently stops data ingestion -- every
-    endpoint would keep returning 200 with stale data. The manual POST route
-    is NEVER gated by either flag."""
+    the document run for a day never silently stops data ingestion -- every
+    endpoint would keep returning 200 with stale data."""
     if not (IB_INGEST_ENABLED or PTA_SCHEDULER_ENABLED):
         logger.info(
             "PTA scheduler disabled (IB_INGEST_ENABLED=false, PTA_SCHEDULER_ENABLED=false)"
@@ -237,7 +236,7 @@ def start_scheduler() -> asyncio.Task | None:  # type: ignore[type-arg]
         return None
     task = asyncio.create_task(_scheduled_job(), name="pta_scheduler")
     logger.info(
-        "PTA scheduler started: %s %s on %s (ingest=%s, allocation=%s)",
+        "PTA scheduler started: %s %s on %s (ingest=%s, document=%s)",
         PTA_SCHEDULER_TIME,
         PTA_SCHEDULER_TZ,
         sorted(PTA_SCHEDULER_DAYS),
