@@ -42,10 +42,10 @@ export function mapDtoToPostTradeAllocation(dto: PtaViewDTO): PostTradeAllocatio
     unitsTotal: m.unitsTotal,
     clientShares: m.clientShares,
   }));
-  return { settleDay: dto.settleDay, models, grandTotal: dto.grandTotal };
+  return { settleDay: dto.tradeDate, models, grandTotal: dto.grandTotal };
 }
 
 /** Maps the /runs DTO to the DateControl's dropdown shape. */
 export function mapDtoToRuns(dto: PtaRunsDTO): PtaRun[] {
-  return dto.runs.map((r) => ({ date: r.date, label: r.label, grandTotal: r.grandTotal }));
+  return dto.runs.map((r) => ({ date: r.date, grandTotal: r.grandTotal }));
 }

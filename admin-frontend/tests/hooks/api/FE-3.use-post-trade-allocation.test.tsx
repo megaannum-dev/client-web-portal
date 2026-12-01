@@ -21,7 +21,7 @@ function fail(error: string, code = "NETWORK_ERROR") {
 }
 
 function dto(overrides: Partial<PtaViewDTO> = {}): PtaViewDTO {
-  return { tradeDate: "2026-06-03", settleDay: "Tue 03 Jun 2026", grandTotal: 100, models: [], ...overrides };
+  return { tradeDate: "2026-06-03", grandTotal: 100, models: [], ...overrides };
 }
 
 // Each test uses its own trade date so the hook's module-scoped cache
@@ -34,7 +34,7 @@ describe("FE-3 usePostTradeAllocation", () => {
     const { result } = renderHook(() => usePostTradeAllocation("2026-01-01"));
     expect(result.current.loading).toBe(true);
     await waitFor(() => expect(result.current.loading).toBe(false));
-    expect(result.current.data).toEqual({ settleDay: "Tue 03 Jun 2026", models: [], grandTotal: 100 });
+    expect(result.current.data).toEqual({ settleDay: "2026-06-03", models: [], grandTotal: 100 });
     expect(getView).toHaveBeenCalledWith("2026-01-01");
   });
 
@@ -73,7 +73,7 @@ describe("FE-3 usePostTradeAllocationRuns", () => {
   beforeEach(() => vi.clearAllMocks());
 
   it("populates runs from getRuns() and flips loading to false", async () => {
-    const runsDto: PtaRunsDTO = { runs: [{ date: "2026-06-03", label: "Tue 03 Jun 2026", grandTotal: 100 }] };
+    const runsDto: PtaRunsDTO = { runs: [{ date: "2026-06-03", grandTotal: 100 }] };
     vi.mocked(getRuns).mockResolvedValue(ok(runsDto));
     const { result } = renderHook(() => usePostTradeAllocationRuns());
     expect(result.current.loading).toBe(true);

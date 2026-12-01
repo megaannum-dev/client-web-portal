@@ -66,8 +66,8 @@ function AllModelsCard({
           <StackedBarChart models={models} orientation={orientation} onSelectModel={onSelectModel} />
       </div>
       <p className="mt-4 text-[12.5px] leading-[1.55] text-secondary">
-        Each bar is one model&apos;s money traded that day (label = model total), segmented by the clients it was
-        delegated to. <b className="text-on-surface">Hover a segment</b> for the client, its share and amount — or
+        Each bar is one model&apos;s net traded amount that day (label = model total), segmented by each client&apos;s booked trades
+        in that model. <b className="text-on-surface">Hover a segment</b> for the client, its share and amount — or
         click a bar (or switch to <b className="text-on-surface">Per model</b>) for the full pie breakdown.
       </p>
     </section>

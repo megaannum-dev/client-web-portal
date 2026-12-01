@@ -24,7 +24,7 @@ const MODELS = [
     clientShares: [{ clientId: "3a11", name: "Strathmore Fund", units: 5, allocated: 1_360_000, pct: 20 }],
   },
 ];
-const RUNS = [{ date: "2026-06-03", label: "Tue 03 Jun 2026", grandTotal: 6_800_000 }];
+const RUNS = [{ date: "2026-06-03", grandTotal: 6_800_000 }];
 
 function mockHooks(overrides: { loading?: boolean } = {}) {
   vi.mocked(usePostTradeAllocation).mockReturnValue({
