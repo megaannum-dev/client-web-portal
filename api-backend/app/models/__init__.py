@@ -34,6 +34,8 @@ from app.models.post_trade_allocation import (  # noqa: F401
     RunTrigger,
     PostTradeAllocationRun,
     PostTradeAllocation,
+    CrmPostTradeAllocation,
+    CrmPostTradeAllocationCheck,
     ClientPortfolio,
 )
 from app.models.onboarding import (  # noqa: F401
