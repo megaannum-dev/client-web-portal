@@ -5,7 +5,7 @@ Thin HTTP boundary, mirroring app/libs/allocation_matrix/router.py.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date as Date, datetime, timezone
 from typing import Annotated
 
 from fastapi import APIRouter, Depends
@@ -66,8 +66,8 @@ def get_post_trade_allocation_history(
     service: Annotated[PostTradeAllocationService, Depends(_get_service)],
     _: Annotated[User, Depends(require_action(Action.POST_TRADE_ALLOCATION_VIEW))],
     *,
-    from_date: str,
-    to_date: str,
+    from_date: Date,  # typed so a malformed date is a 422, not a 500
+    to_date: Date,
     model_id: str | None = None,
 ) -> object:
     return service.get_history(from_date, to_date, model_id)

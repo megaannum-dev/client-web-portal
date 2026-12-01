@@ -51,5 +51,5 @@ def test_list_runs_newest_first_one_entry_per_day(service):
 
 def test_get_history_delegates_to_mock_and_ignores_model_id(service):
     expected = mock_money.mock_pta_history(date(2026, 6, 1), date(2026, 6, 12))
-    assert service.get_history("2026-06-01", "2026-06-12") == expected
-    assert service.get_history("2026-06-01", "2026-06-12", model_id="x") == expected
+    assert service.get_history(date(2026, 6, 1), date(2026, 6, 12)) == expected
+    assert service.get_history(date(2026, 6, 1), date(2026, 6, 12), model_id="x") == expected

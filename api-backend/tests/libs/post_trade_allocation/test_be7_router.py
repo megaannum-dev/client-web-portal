@@ -13,6 +13,7 @@ Run: .venv/Scripts/python.exe -m pytest -q tests/libs/post_trade_allocation/test
 from __future__ import annotations
 
 import uuid
+from datetime import date
 from unittest.mock import MagicMock
 
 import pytest
@@ -28,6 +29,7 @@ from app.main import app
 from app.models.users import AdminProfile, AdminRole
 from app.schemas.post_trade_allocation import (
     PostTradeAllocationView,
+    PtaHistoryOut,
     PtaRunListEntryOut,
     PtaRunListOut,
 )
@@ -141,6 +143,21 @@ def test_list_runs_route_passes_include_empty_true(client, stub_service):
     http, _Session, _user = client
     http.get("/api/mobo/post-trade-allocation/runs?includeEmpty=true")
     stub_service.list_runs.assert_called_once_with(include_empty=True)
+
+
+def test_history_route_parses_iso_dates(client, stub_service):
+    http, _Session, _user = client
+    stub_service.get_history.return_value = PtaHistoryOut(series=[])
+    resp = http.get("/api/mobo/post-trade-allocation/history?from_date=2026-06-01&to_date=2026-06-12")
+    assert resp.status_code == 200, resp.text
+    stub_service.get_history.assert_called_once_with(date(2026, 6, 1), date(2026, 6, 12), None)
+
+
+def test_history_route_malformed_date_is_422(client, stub_service):
+    http, _Session, _user = client
+    resp = http.get("/api/mobo/post-trade-allocation/history?from_date=not-a-date&to_date=2026-06-12")
+    assert resp.status_code == 422
+    stub_service.get_history.assert_not_called()
 
 
 # --- Guards: 403 for non-MOBO/non-ADMIN, both routes -----------------------

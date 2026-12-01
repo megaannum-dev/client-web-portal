@@ -178,10 +178,10 @@ class PostTradeAllocationService:
         return mock_pta_runs(datetime.now(_NY).date(), include_empty)
 
     def get_history(
-        self, from_date: str, to_date: str, model_id: str | None = None
+        self, from_date: date, to_date: date, model_id: str | None = None
     ) -> PtaHistoryOut:
         # ponytail: model_id is accepted for wire parity; the mock series is all-models.
-        return mock_pta_history(date.fromisoformat(from_date), date.fromisoformat(to_date))
+        return mock_pta_history(from_date, to_date)
 
 
 def _format_date(trade_date: str) -> str:
