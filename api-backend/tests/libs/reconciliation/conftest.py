@@ -23,7 +23,6 @@ from sqlalchemy.pool import StaticPool
 
 from app.core.database import Base
 from app.models.pm import AllocationModelSnapshot, AllocationPeriod, Model, ModelStatus, PeriodStatus
-from app.models.post_trade_allocation import PostTradeAllocationRun, RunStatus, RunTrigger
 from app.models.reconciliation import Order
 from app.models.users import Portal, User
 
@@ -95,28 +94,6 @@ def make_snapshot(
     session.add(snap)
     session.flush()
     return snap
-
-
-def make_pta_run(
-    session,
-    *,
-    period,
-    trade_date: str = "20260603",
-    status: RunStatus = RunStatus.COMPLETED,
-    trigger: RunTrigger = RunTrigger.MANUAL,
-    grand_total=Decimal("0"),
-) -> PostTradeAllocationRun:
-    run = PostTradeAllocationRun(
-        id=uuid.uuid4(),
-        trade_date=trade_date,
-        period_id=period.id,
-        status=status,
-        trigger=trigger,
-        grand_total=Decimal(str(grand_total)),
-    )
-    session.add(run)
-    session.flush()
-    return run
 
 
 def make_ib_order(
