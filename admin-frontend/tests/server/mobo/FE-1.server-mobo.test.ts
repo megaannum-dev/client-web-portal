@@ -13,10 +13,9 @@ vi.mock("next/headers", () => ({
 import {
   getPostTradeAllocation,
   getPostTradeAllocationRuns,
-  runPostTradeAllocation,
 } from "@/server/mobo";
 import { ENDPOINTS } from "@/server/endpoints";
-import type { PtaRunResultDTO, PtaRunsDTO, PtaViewDTO } from "@/lib/mobo/types";
+import type { PtaRunsDTO, PtaViewDTO } from "@/lib/mobo/types";
 
 const PTA_VIEW_DTO: PtaViewDTO = {
   tradeDate: "2026-06-03",
@@ -38,12 +37,6 @@ const PTA_VIEW_DTO: PtaViewDTO = {
 
 const PTA_RUNS_DTO: PtaRunsDTO = {
   runs: [{ date: "2026-06-03", label: "Tue 03 Jun 2026", grandTotal: 11_450_000 }],
-};
-
-const PTA_RUN_RESULT_DTO: PtaRunResultDTO = {
-  newRuns: [],
-  latest: { ...PTA_VIEW_DTO, models: [], grandTotal: 0 },
-  checkedAt: "14:32",
 };
 
 function mockFetchOnce(body: unknown, status = 200) {
@@ -84,15 +77,6 @@ describe("FE-1 server/mobo", () => {
     const result = await getPostTradeAllocationRuns();
     expect(calledUrl().endsWith(ENDPOINTS.MOBO.PTA_RUNS)).toBe(true);
     expect(result).toEqual({ success: true, data: PTA_RUNS_DTO });
-  });
-
-  it("runPostTradeAllocation() POSTs an empty JSON body to /run", async () => {
-    mockFetchOnce(PTA_RUN_RESULT_DTO);
-    const result = await runPostTradeAllocation();
-    expect(calledUrl().endsWith(ENDPOINTS.MOBO.PTA_RUN)).toBe(true);
-    expect(calledInit()?.method).toBe("POST");
-    expect(calledInit()?.body).toBe(JSON.stringify({}));
-    expect(result).toEqual({ success: true, data: PTA_RUN_RESULT_DTO });
   });
 
   it("surfaces a 404 (no run for that date) as a failed APIResult with an HTTP_404 code", async () => {

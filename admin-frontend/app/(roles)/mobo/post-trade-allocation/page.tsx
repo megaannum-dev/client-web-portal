@@ -11,13 +11,10 @@
    ============================================================ */
 
 import { useState } from "react";
-import { RefreshCw } from "@/lib/icons";
 import { PageHeader } from "@/components/ui/PageHeader";
-import { Button } from "@/components/ui/Button";
 import { ptaMoney } from "@/lib/mobo/allocation";
 import PostTradeAllocationSkeleton from "./Skeleton";
 import { usePostTradeAllocation, usePostTradeAllocationRuns, usePostTradeAllocationHistory } from "@/hooks/api/usePostTradeAllocation";
-import { toast } from "sonner";
 import type { PtaModelAllocation } from "@/lib/mobo/types";
 import { StackedBarChart } from "@/components/mobo/allocation/StackedBarChart";
 import { HistoricalCard } from "@/components/mobo/allocation/HistoricalChart";
@@ -79,20 +76,9 @@ function AllModelsCard({
 
 export default function PostTradeAllocationPage() {
   const [pickedDate, setPickedDate] = useState<string | undefined>(undefined); // undefined = latest
-  const { data, loading, sync } = usePostTradeAllocation(pickedDate);
+  const { data, loading } = usePostTradeAllocation(pickedDate);
   const { runs } = usePostTradeAllocationRuns();
   const { settleDay, models, grandTotal } = data ?? { settleDay: "", models: [], grandTotal: 0 };
-
-  const handleSync = async () => {
-    const result = await sync();
-    if (result.error) {
-      toast.error(result.error);
-      return;
-    }
-    if (result.empty) {
-      toast(`No new trades — checked at ${result.checkedAt ?? "—"} ET`);
-    }
-  };
 
   const [view, setView] = useState<View>("all");
   const [modelId, setModelId] = useState<string | undefined>(models[0]?.id);
@@ -135,9 +121,6 @@ export default function PostTradeAllocationPage() {
                 onPickDate={(d) => { setPickedDate(d); setView("all"); }}
                 onPickRange={(from, to) => { setRangeFrom(from); setRangeTo(to); setView("range"); }}
               />
-              <Button icon={RefreshCw} onClick={handleSync} disabled={loading}>
-                Sync
-              </Button>
               {/* <Button icon={Download} onClick={() => {}}>
                 Export
               </Button> */}

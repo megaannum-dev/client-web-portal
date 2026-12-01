@@ -3,9 +3,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-
-vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
+import { fireEvent, render, screen } from "@testing-library/react";
 
 vi.mock("@/hooks/api/usePostTradeAllocation", async (importOriginal) => ({
     ...(await importOriginal<typeof import("@/hooks/api/usePostTradeAllocation")>()),
@@ -13,7 +11,6 @@ vi.mock("@/hooks/api/usePostTradeAllocation", async (importOriginal) => ({
   usePostTradeAllocationRuns: vi.fn(),
 }));
 
-import { toast } from "sonner";
 import { usePostTradeAllocation, usePostTradeAllocationRuns } from "@/hooks/api/usePostTradeAllocation";
 import PostTradeAllocationPage from "@/app/(roles)/mobo/post-trade-allocation/page";
 
@@ -29,13 +26,12 @@ const MODELS = [
 ];
 const RUNS = [{ date: "2026-06-03", label: "Tue 03 Jun 2026", grandTotal: 6_800_000 }];
 
-function mockHooks(overrides: { loading?: boolean; sync?: () => Promise<unknown> } = {}) {
+function mockHooks(overrides: { loading?: boolean } = {}) {
   vi.mocked(usePostTradeAllocation).mockReturnValue({
     data: { settleDay: "Tue 03 Jun 2026", models: MODELS, grandTotal: 6_800_000 },
     loading: overrides.loading ?? false,
     error: null,
     refetch: vi.fn(),
-    sync: overrides.sync ?? vi.fn().mockResolvedValue({ empty: false }),
   } as unknown as ReturnType<typeof usePostTradeAllocation>);
   vi.mocked(usePostTradeAllocationRuns).mockReturnValue({ runs: RUNS, loading: false });
 }
@@ -53,40 +49,9 @@ describe("FE-6 PostTradeAllocationPage", () => {
     expect(screen.getByText(/Tue 03 Jun 2026/)).toBeInTheDocument();
   });
 
-  it("clicking Sync while not loading calls sync() and shows no toast on a real-run result", async () => {
-    const sync = vi.fn().mockResolvedValue({ empty: false, checkedAt: "14:32" });
-    mockHooks({ sync });
+  it("renders no Sync button (manual run endpoint removed)", () => {
     render(<PostTradeAllocationPage />);
-    fireEvent.click(screen.getByRole("button", { name: /sync/i }));
-    await waitFor(() => expect(sync).toHaveBeenCalled());
-    expect(toast).not.toHaveBeenCalled();
-  });
-
-  it("clicking Sync on an empty-run result shows exactly one toast naming the checked-at time", async () => {
-    const sync = vi.fn().mockResolvedValue({ empty: true, checkedAt: "14:32" });
-    mockHooks({ sync });
-    render(<PostTradeAllocationPage />);
-    fireEvent.click(screen.getByRole("button", { name: /sync/i }));
-    await waitFor(() => expect(toast).toHaveBeenCalledTimes(1));
-    expect(toast).toHaveBeenCalledWith(expect.stringContaining("14:32"));
-  });
-
-  it("a sync() error surfaces as an error toast, not a thrown exception", async () => {
-    const sync = vi.fn().mockResolvedValue({ empty: false, error: "network down" });
-    mockHooks({ sync });
-    render(<PostTradeAllocationPage />);
-    fireEvent.click(screen.getByRole("button", { name: /sync/i }));
-    await waitFor(() => expect(vi.mocked(toast).error).toHaveBeenCalledWith("network down"));
-  });
-
-  it("the Sync button is disabled while loading, and a click is a no-op", () => {
-    const sync = vi.fn();
-    mockHooks({ loading: true, sync });
-    render(<PostTradeAllocationPage />);
-    const button = screen.getByRole("button", { name: /sync/i });
-    expect(button).toBeDisabled();
-    fireEvent.click(button);
-    expect(sync).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: /sync/i })).not.toBeInTheDocument();
   });
 
   it("DateControl's dropdown options come from usePostTradeAllocationRuns's runs, not a hardcoded const", () => {

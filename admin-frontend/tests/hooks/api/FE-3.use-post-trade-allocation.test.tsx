@@ -7,12 +7,11 @@ vi.mock("@/app/(roles)/mobo/post-trade-allocation/actions", async (importOrigina
     ...(await importOriginal<typeof import("@/app/(roles)/mobo/post-trade-allocation/actions")>()),
   getView: vi.fn(),
   getRuns: vi.fn(),
-  runSync: vi.fn(),
 }));
 
-import { getRuns, getView, runSync } from "@/app/(roles)/mobo/post-trade-allocation/actions";
+import { getRuns, getView } from "@/app/(roles)/mobo/post-trade-allocation/actions";
 import { usePostTradeAllocation, usePostTradeAllocationRuns } from "@/hooks/api/usePostTradeAllocation";
-import type { PtaRunResultDTO, PtaRunsDTO, PtaViewDTO } from "@/lib/mobo/types";
+import type { PtaRunsDTO, PtaViewDTO } from "@/lib/mobo/types";
 
 function ok<T>(data: T) {
   return { success: true as const, data };
@@ -67,69 +66,6 @@ describe("FE-3 usePostTradeAllocation", () => {
     });
 
     await waitFor(() => expect(vi.mocked(getView).mock.calls.length).toBeGreaterThan(callsBefore));
-  });
-
-  it("sync() on a real-run response invalidates the cache and repopulates with the fresh view", async () => {
-    vi.mocked(getView).mockResolvedValue(ok(dto({ grandTotal: 100 })));
-    const fresh: PtaRunResultDTO = {
-      newRuns: [{ date: "2026-06-04", label: "Wed 04 Jun 2026", grandTotal: 500 }],
-      latest: dto({
-        grandTotal: 500,
-        models: [{ id: "m1", name: "Zero", acct: "U-1", traded: 500, unitsTotal: 1, clientShares: [] }],
-      }),
-      checkedAt: "14:32",
-    };
-    vi.mocked(runSync).mockResolvedValue(ok(fresh));
-
-    const { result } = renderHook(() => usePostTradeAllocation("2026-01-05"));
-    await waitFor(() => expect(result.current.loading).toBe(false));
-
-    // sync() invalidates the cache and re-fetches via getView (not fresh.latest directly) —
-    // the post-sync refetch must see the new value.
-    vi.mocked(getView).mockResolvedValue(ok(fresh.latest));
-
-    let syncResult: { empty: boolean; checkedAt?: string; error?: string } | undefined;
-    await act(async () => {
-      syncResult = await result.current.sync();
-    });
-
-    expect(syncResult).toEqual({ empty: false, checkedAt: "14:32" });
-    expect(result.current.data?.grandTotal).toBe(500);
-  });
-
-  it("sync() on an empty-run response resolves {empty:true} without throwing", async () => {
-    vi.mocked(getView).mockResolvedValue(ok(dto()));
-    const empty: PtaRunResultDTO = {
-      newRuns: [{ date: "2026-06-04", label: "Wed 04 Jun 2026", grandTotal: 0 }],
-      latest: dto({ models: [], grandTotal: 0 }),
-      checkedAt: "15:00",
-    };
-    vi.mocked(runSync).mockResolvedValue(ok(empty));
-
-    const { result } = renderHook(() => usePostTradeAllocation("2026-01-06"));
-    await waitFor(() => expect(result.current.loading).toBe(false));
-
-    let syncResult: { empty: boolean; checkedAt?: string; error?: string } | undefined;
-    await act(async () => {
-      syncResult = await result.current.sync();
-    });
-    expect(syncResult).toEqual({ empty: true, checkedAt: "15:00" });
-  });
-
-  it("a failed sync() resolves {empty:false, error} and leaves the cached data untouched", async () => {
-    vi.mocked(getView).mockResolvedValue(ok(dto({ grandTotal: 42 })));
-    vi.mocked(runSync).mockResolvedValue(fail("sync failed"));
-
-    const { result } = renderHook(() => usePostTradeAllocation("2026-01-07"));
-    await waitFor(() => expect(result.current.loading).toBe(false));
-    const dataBefore = result.current.data;
-
-    let syncResult: { empty: boolean; checkedAt?: string; error?: string } | undefined;
-    await act(async () => {
-      syncResult = await result.current.sync();
-    });
-    expect(syncResult).toEqual({ empty: false, error: "sync failed" });
-    expect(result.current.data).toEqual(dataBefore);
   });
 });
 
