@@ -180,8 +180,9 @@ def build(rows: Iterable[dict], *, trade_date: date, fa_master: str, previous: d
         "source.ib_report_date": day,
         "version": previous["version"] + 1 if previous else 1,
         "supersedes": previous["report_id"] if previous else None,
-        # ponytail: always complete; no provisional (complete=false) cycle until IB's final-report timing matters
-        "complete": True,
+        # Provisional until signed: no CRM key => complete=false. The signing branch flips this to
+        # True when it signs, and re-issues provisional dates as a new version (content_key differs).
+        "complete": False,
         "fill_count": len(fills),
         "fills": fills,
     }
