@@ -12,7 +12,6 @@ from app.core.config import FULL_VISIBILITY_ROLES
 from app.libs import client_ib_accounts
 from app.models.onboarding import ClientOnboarding
 from app.models.pm import ClientSubscription, Model, ModelStatus
-from app.models.post_trade_allocation import ClientPortfolio
 from app.models.users import AdminProfile, AdminRole, ClientProfile, Portal, User
 
 
@@ -161,9 +160,6 @@ class ClientRepository:
         setattr onto it directly for the write path."""
         query = self.db.query(ClientProfile).filter(ClientProfile.user_id == client_id)
         return self._scoped(query, role, rm_firebase_uid).one_or_none()
-
-    def get_portfolio(self, client_id: uuid.UUID) -> ClientPortfolio | None:
-        return self.db.get(ClientPortfolio, client_id)
 
     def list_subscriptions(self, client_id: uuid.UUID) -> list[SubscriptionRow]:
         rows = (
