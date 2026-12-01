@@ -19,7 +19,6 @@ from app.models.post_trade_allocation import (
     DailyClientPortfolio,
     PostTradeAllocation,
     PostTradeAllocationRun,
-    RunStatus,
 )
 from app.models.reconciliation import Order
 
@@ -231,50 +230,10 @@ class PostTradeAllocationRepository:
             self._latest_portfolio_cache[user_id] = new_amount
         self.db.flush()
 
-    # --- GET path ------------------------------------------------------------
+    # --- run() support ---------------------------------------------------------
     def runs_for_trade_date(self, trade_date: str) -> list[PostTradeAllocationRun]:
         return (
             self.db.query(PostTradeAllocationRun)
             .filter(PostTradeAllocationRun.trade_date == trade_date)
             .all()
         )
-
-    def list_run_dates(self, include_empty: bool = False) -> list[PostTradeAllocationRun]:
-        query = self.db.query(PostTradeAllocationRun)
-        if not include_empty:
-            query = query.filter(PostTradeAllocationRun.status != RunStatus.EMPTY.value)
-        return query.all()
-
-    def cells_for_runs(self, run_ids: list[uuid.UUID]) -> list[PostTradeAllocation]:
-        if not run_ids:
-            return []
-        return (
-            self.db.query(PostTradeAllocation).filter(PostTradeAllocation.run_id.in_(run_ids)).all()
-        )
-
-    def runs_in_date_range(
-        self, from_date: str, to_date: str, *, include_empty: bool = False
-    ) -> list[PostTradeAllocationRun]:
-        query = self.db.query(PostTradeAllocationRun).filter(
-            PostTradeAllocationRun.trade_date >= from_date,
-            PostTradeAllocationRun.trade_date <= to_date,
-        )
-        if not include_empty:
-            query = query.filter(PostTradeAllocationRun.status != RunStatus.EMPTY.value)
-        return query.all()
-
-    def model_traded_by_run(
-        self, model_id: uuid.UUID, run_ids: list[uuid.UUID]
-    ) -> dict[uuid.UUID, Decimal]:
-        """The model's own signed traded amount per run. `model_traded` repeats on
-        every client cell of a (run, model), so DISTINCT yields one row per run."""
-        if not run_ids:
-            return {}
-        rows = (
-            self.db.query(PostTradeAllocation.run_id, PostTradeAllocation.model_traded)
-            .filter(PostTradeAllocation.model_id == model_id)
-            .filter(PostTradeAllocation.run_id.in_(run_ids))
-            .distinct()
-            .all()
-        )
-        return {run_id: traded for run_id, traded in rows}

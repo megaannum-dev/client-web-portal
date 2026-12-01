@@ -236,7 +236,7 @@ def test_write_cells_bulk_inserts_rows(session, repo):
         ]
     )
 
-    cells = repo.cells_for_runs([run.id])
+    cells = session.query(PostTradeAllocation).filter_by(run_id=run.id).all()
     assert len(cells) == 1
     assert cells[0].allocated == Decimal("60")
 
@@ -361,110 +361,3 @@ def test_runs_for_trade_date_returns_the_one_run_for_that_date(session, repo):
 def test_runs_for_trade_date_empty_for_unknown_date(repo):
     assert repo.runs_for_trade_date("19990101") == []
 
-
-def test_list_run_dates_excludes_empty_by_default(session, repo):
-    period = make_confirmed_period(session)
-    repo.create_run(
-        trade_date="20260603",
-        period_id=period.id,
-        status=RunStatus.COMPLETED.value,
-        trigger=RunTrigger.MANUAL.value,
-        grand_total=Decimal("10"),
-        run_by=None,
-    )
-    repo.create_run(
-        trade_date="20260604",
-        period_id=period.id,
-        status=RunStatus.EMPTY.value,
-        trigger=RunTrigger.SCHEDULED.value,
-        grand_total=Decimal("0"),
-        run_by=None,
-    )
-
-    dates = {r.trade_date for r in repo.list_run_dates()}
-    assert dates == {"20260603"}
-
-
-def test_list_run_dates_include_empty_true_returns_both(session, repo):
-    period = make_confirmed_period(session)
-    repo.create_run(
-        trade_date="20260603",
-        period_id=period.id,
-        status=RunStatus.COMPLETED.value,
-        trigger=RunTrigger.MANUAL.value,
-        grand_total=Decimal("10"),
-        run_by=None,
-    )
-    repo.create_run(
-        trade_date="20260604",
-        period_id=period.id,
-        status=RunStatus.EMPTY.value,
-        trigger=RunTrigger.SCHEDULED.value,
-        grand_total=Decimal("0"),
-        run_by=None,
-    )
-
-    dates = {r.trade_date for r in repo.list_run_dates(include_empty=True)}
-    assert dates == {"20260603", "20260604"}
-
-
-def test_cells_for_runs_spans_multiple_run_ids(session, repo):
-    model = make_model(session)
-    user = make_user(session)
-    period = make_confirmed_period(session)
-    run_a = repo.create_run(
-        trade_date="20260603",
-        period_id=period.id,
-        status=RunStatus.COMPLETED.value,
-        trigger=RunTrigger.MANUAL.value,
-        grand_total=Decimal("10"),
-        run_by=None,
-    )
-    run_b = repo.create_run(
-        # unit A4: trade_date is UNIQUE on post_trade_allocation_runs now, so
-        # this second run (to prove cells_for_runs spans run IDS, not dates)
-        # must be on a different date.
-        trade_date="20260604",
-        period_id=period.id,
-        status=RunStatus.COMPLETED.value,
-        trigger=RunTrigger.SCHEDULED.value,
-        grand_total=Decimal("20"),
-        run_by=None,
-    )
-    repo.write_cells(
-        [
-            {
-                "run_id": run_a.id,
-                "model_id": model.id,
-                "user_id": user.id,
-                "model_traded": Decimal("10"),
-                "units": Decimal("1"),
-                "units_total": Decimal("1"),
-                "allocated": Decimal("10"),
-                "pct": Decimal("100"),
-                "ib_account": "U-1",
-                "model_name": model.name,
-                "model_acct": "U-1234567",
-            },
-            {
-                "run_id": run_b.id,
-                "model_id": model.id,
-                "user_id": user.id,
-                "model_traded": Decimal("20"),
-                "units": Decimal("1"),
-                "units_total": Decimal("1"),
-                "allocated": Decimal("20"),
-                "pct": Decimal("100"),
-                "ib_account": "U-1",
-                "model_name": model.name,
-                "model_acct": "U-1234567",
-            },
-        ]
-    )
-
-    cells = repo.cells_for_runs([run_a.id, run_b.id])
-    assert sorted(c.allocated for c in cells) == [Decimal("10"), Decimal("20")]
-
-
-def test_cells_for_runs_empty_list_returns_empty(repo):
-    assert repo.cells_for_runs([]) == []
