@@ -205,6 +205,23 @@ def assigned_by_pair(db: Session) -> dict[tuple[uuid.UUID, uuid.UUID], list[dict
     return {key: _ordered(books) for key, books in grouped.items()}
 
 
+def owner_by_account(db: Session) -> dict[str, tuple[uuid.UUID, uuid.UUID]]:
+    """Every stored account string mapped to its (user_id, model_id), in one
+    query. The bulk sibling of `owner_of`; book is dropped. Safe as a dict
+    because account strings are globally unique. Rows with no account are
+    omitted."""
+    rows = (
+        db.query(
+            ClientIbAccount.ib_account,
+            ClientIbAccount.user_id,
+            ClientIbAccount.model_id,
+        )
+        .filter(ClientIbAccount.ib_account.isnot(None))
+        .all()
+    )
+    return {account: (user_id, model_id) for account, user_id, model_id in rows}
+
+
 def _ordered(by_book: dict[str, str]) -> list[dict[str, str]]:
     return [
         {"book": book, "account": by_book[book]}

@@ -107,3 +107,17 @@ def test_different_account_for_a_stored_book_is_rejected(db):
         client_ib_accounts.assigned_for(db, user_id=user_id, model_id=model_id)
         == [{"book": "dt", "account": "U1111111"}]
     )
+
+
+def test_owner_by_account_maps_every_stored_account(db):
+    user_id, model_id = uuid.uuid4(), uuid.uuid4()
+    for book, account in (("dt", "U1111111"), ("pt", "U2222222"), ("inb", None)):
+        client_ib_accounts.ensure(
+            db, user_id=user_id, model_id=model_id, book=book, account=account
+        )
+    db.commit()
+
+    assert client_ib_accounts.owner_by_account(db) == {
+        "U1111111": (user_id, model_id),
+        "U2222222": (user_id, model_id),
+    }
