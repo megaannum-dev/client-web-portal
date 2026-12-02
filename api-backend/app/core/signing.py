@@ -7,7 +7,7 @@ Key layout, under the `signing_keys` storage bucket:
 
     signing_keys/<key_id>/private.pem   PKCS8, unencrypted, mode 0600
     signing_keys/<key_id>/public.pem    SubjectPublicKeyInfo, shareable
-    (the <key_id> directory is mode 0700)
+    (the <key_id> directory is mode 0755 so public.pem can be fetched over SFTP)
 
 Rotation = a new key_id subdir and a new CRM_SIGNING_KEY_ID. The old private.pem is
 deleted by hand; its public.pem stays so old documents remain verifiable.
@@ -104,7 +104,9 @@ def ensure_key(key_id: str) -> tuple[str, bool]:
     has_priv, has_pub = priv_path.exists(), pub_path.exists()
     if not has_priv and not has_pub:
         priv_path.parent.mkdir(parents=True, exist_ok=True)
-        os.chmod(priv_path.parent, 0o700)  # no-op on Windows
+        # 0755, not 0700: the container runs as root and public.pem is fetched over SFTP as another
+        # user. private.pem's own 0600 is what protects the key. (no-op on Windows)
+        os.chmod(priv_path.parent, 0o755)
         key = Ed25519PrivateKey.generate()
         _write_new(
             priv_path,
