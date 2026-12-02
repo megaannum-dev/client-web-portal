@@ -1,8 +1,20 @@
 import enum
+import secrets
 import uuid
 from datetime import date, datetime
 
-from sqlalchemy import Date, DateTime, Enum as SAEnum, ForeignKey, Index, String, Text, Uuid, func
+from sqlalchemy import (
+    Date,
+    DateTime,
+    Enum as SAEnum,
+    ForeignKey,
+    Index,
+    String,
+    Text,
+    UniqueConstraint,
+    Uuid,
+    func,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
@@ -139,6 +151,11 @@ class User(Base):
         return profile.name if profile else None
 
 
+def new_client_ref() -> str:
+    """`C-` + 8 base32 chars (A-Z2-7): the opaque client id CRM documents carry."""
+    return "C-" + "".join(secrets.choice("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567") for _ in range(8))
+
+
 class ClientProfile(Base):
     __tablename__ = "client_profiles"
 
@@ -146,6 +163,7 @@ class ClientProfile(Base):
         Uuid(native_uuid=False), ForeignKey("users.id"), primary_key=True
     )
 
+    client_ref: Mapped[str] = mapped_column(String(32), nullable=False, default=new_client_ref)
     name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     primary_phone: Mapped[str | None] = mapped_column(String(32), nullable=True)
     # FK to users.firebase_uid (the RM is itself a user). App-level invariant:
@@ -188,7 +206,10 @@ class ClientProfile(Base):
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
 
-    __table_args__ = (Index("ix_client_profiles_updated_at", "updated_at"),)
+    __table_args__ = (
+        Index("ix_client_profiles_updated_at", "updated_at"),
+        UniqueConstraint("client_ref", name="uq_client_profiles_client_ref"),
+    )
 
 
 class AdminProfile(Base):

@@ -33,6 +33,10 @@ from app.models.post_trade_allocation import (  # noqa: F401
     CrmPostTradeAllocation,
     CrmPostTradeAllocationCheck,
 )
+from app.models.allocation_report import (  # noqa: F401
+    CrmAllocationSnapshot,
+    PcAllocationStatus,
+)
 from app.models.onboarding import (  # noqa: F401
     ClientOnboarding,
     OnboardingDocument,

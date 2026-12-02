@@ -107,6 +107,10 @@ class Model(Base):
     required_books: Mapped[list[str]] = mapped_column(
         JSON, nullable=False, default=lambda: ["dt"]
     )
+    # Contract v1.2: short strategy code PC keys on, and the model's permission
+    # strings. Both nullable until PM sets them.
+    code: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    permissions: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
     description:   Mapped[str | None]      = mapped_column(Text, nullable=True)
     underlyings:   Mapped[str | None]      = mapped_column(Text, nullable=True)
     risk:          Mapped[str | None]      = mapped_column(Text, nullable=True)
@@ -139,6 +143,7 @@ class Model(Base):
     __table_args__ = (
         Index("ix_models_status", "status"),
         Index("ix_models_updated_at", "updated_at"),  # DB-6
+        UniqueConstraint("code", name="uq_models_code"),
     )
 
 
