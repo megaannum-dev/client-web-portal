@@ -91,6 +91,8 @@ export function mapDtoToModel(dto: Partial<ModelDTO> & { id: string; name: strin
     incentive_fee: dto.incentive_fee ?? null,
     master_ib_account: dto.master_ib_account ?? null,
     required_books: mapBooks(dto.required_books),
+    code: dto.code ?? null,
+    permissions: dto.permissions ?? null,
   };
 }
 

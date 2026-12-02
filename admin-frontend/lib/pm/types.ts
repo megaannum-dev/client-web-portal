@@ -51,6 +51,7 @@ export type ModelStatus = "live" | "draft";
 
 /** Book codes stored on a model. The UI renders the full names, never these codes. */
 export type BookCode = "dt" | "pt" | "inb";
+export type ModelPermission = "stocks" | "options" | "futures";
 
 /** One configured master account and how many of its client accounts are unassigned. */
 export interface IbAccountOption {
@@ -106,6 +107,8 @@ export interface Model {
   incentive_fee: number | null;  // null → use DEFAULT_INCENTIVE_FRACTION fallback
   master_ib_account: string | null;
   required_books: BookCode[];
+  code: string | null;
+  permissions: ModelPermission[] | null;
 }
 
 /** Fee figures derived from a model (see `computeFees`). */
@@ -226,6 +229,8 @@ export interface ModelDTO {
   incentive_fee?: number | null;
   master_ib_account?: string | null;
   required_books?: BookCode[];
+  code?: string | null;
+  permissions?: ModelPermission[] | null;
 }
 
 /** Backend payload for GET /api/pm/models. */

@@ -5,7 +5,7 @@ import { ChevronDown, FileText, Clock, Check, Upload, X } from "@/lib/icons";
 import { Button } from "@/components/ui/Button";
 import { Modal, Ticks } from "@/components/pm/Shared";
 import { fmtMoney } from "@/lib/pm/format";
-import type { BookCode, ModelStatus } from "@/lib/pm/types";
+import type { BookCode, ModelPermission, ModelStatus } from "@/lib/pm/types";
 import { RequiredBooksField, canonicalBooks } from "./BookChips";
 import { parseFeePercent, formatFeePercent } from "@/lib/fee";
 import { useIbAccountRegistry } from "@/hooks/api/useIbAccountRegistry";
@@ -76,6 +76,58 @@ export function CreateField({
         className="h-10 rounded border border-outline-variant bg-white px-3 text-[14px] font-semibold text-on-surface outline-none placeholder:font-normal placeholder:text-secondary focus:border-primary"
       />
     </label>
+  );
+}
+
+/* ---- Contract code + permissions --------------------------
+   Mirrors api-backend trade_models/schemas.py: code is ^[A-Z][A-Z0-9]{1,9}$
+   (optional), permissions is a unique subset of stocks/options/futures.
+   A duplicate code comes back as a 409 and is shown by the caller's alert. */
+export const CODE_RE = /^[A-Z][A-Z0-9]{1,9}$/;
+export const isValidCode = (c: string) => c === "" || CODE_RE.test(c);
+const PERMISSIONS: [ModelPermission, string][] = [["stocks", "Stocks"], ["options", "Options"], ["futures", "Futures"]];
+
+export function ContractCodeField({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const invalid = !isValidCode(value);
+  return (
+    <div className="flex flex-col gap-1.5">
+      <CreateField
+        label="Contract code"
+        value={value}
+        placeholder="e.g. MODELA"
+        onChange={(v) => onChange(v.toUpperCase())}
+      />
+      {invalid && (
+        <p className="text-[11.5px] font-semibold text-primary">
+          2–10 characters: capital letters and digits, starting with a letter.
+        </p>
+      )}
+    </div>
+  );
+}
+
+export function PermissionsField({
+  value, onChange,
+}: { value: ModelPermission[]; onChange: (v: ModelPermission[]) => void }) {
+  return (
+    <div className="flex flex-col gap-1.5">
+      <span className="text-[11px] font-bold uppercase tracking-[0.05em] text-secondary">Permissions</span>
+      <div className="flex flex-wrap items-center gap-4 py-2">
+        {PERMISSIONS.map(([p, label]) => (
+          <label key={p} className="flex cursor-pointer items-center gap-2 text-[14px] font-semibold text-on-surface">
+            <input
+              type="checkbox"
+              checked={value.includes(p)}
+              onChange={(e) =>
+                onChange(PERMISSIONS.map(([q]) => q).filter((q) => (q === p ? e.target.checked : value.includes(q))))
+              }
+              className="h-4 w-4 cursor-pointer accent-primary"
+            />
+            {label}
+          </label>
+        ))}
+      </div>
+    </div>
   );
 }
 
@@ -231,6 +283,8 @@ export interface NewModelDraft {
   incentive_fee?: number | null;
   master_ib_account?: string | null;
   required_books: BookCode[];
+  code?: string | null;
+  permissions?: ModelPermission[] | null;
 }
 
 /* ---- New-model form (create live or draft) -----------------
@@ -259,6 +313,7 @@ export function CreateModelForm({
     incentive_fee?: number | null;
     master_ib_account?: string | null;
     required_books?: BookCode[];
+    permissions?: ModelPermission[] | null;
   };
 }) {
   const [name, setName] = useState(initial?.name ?? "");
@@ -282,6 +337,9 @@ export function CreateModelForm({
   const [requiredBooks, setRequiredBooks] = useState<BookCode[]>(
     initial?.required_books?.length ? canonicalBooks(initial.required_books) : ["dt"],
   );
+  // Duplicate never seeds `code` (it must be unique per model).
+  const [code, setCode] = useState("");
+  const [permissions, setPermissions] = useState<ModelPermission[]>(initial?.permissions ?? []);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const commitSym = () => {
@@ -292,7 +350,7 @@ export function CreateModelForm({
   };
 
   const booksSelected = requiredBooks.length > 0;
-  const valid = name.trim().length > 0 && booksSelected;
+  const valid = name.trim().length > 0 && booksSelected && isValidCode(code);
   // Publish prerequisite: a live model requires at least one material (v1).
   const canPublish = valid && !!file;
 
@@ -317,6 +375,8 @@ export function CreateModelForm({
       incentive_fee: incentiveFee.trim() === "" ? null : parseFeePercent(incentiveFee),
       master_ib_account: masterIbAccount === "" ? null : masterIbAccount,
       required_books: canonicalBooks(requiredBooks),
+      code: code === "" ? null : code,
+      permissions: permissions.length ? permissions : null,
     });
   };
 
@@ -356,6 +416,8 @@ export function CreateModelForm({
         <div style={{ gridColumn: "1 / -1" }}>
           <RequiredBooksField value={requiredBooks} onChange={setRequiredBooks} />
         </div>
+        <ContractCodeField value={code} onChange={setCode} />
+        <PermissionsField value={permissions} onChange={setPermissions} />
         <MasterAccountField
           value={masterIbAccount}
           onChange={setMasterIbAccount}
