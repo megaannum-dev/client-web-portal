@@ -22,6 +22,7 @@ export const ENDPOINTS = {
     // PERIODS removed — periods are embedded in GET /allocation (D-2)
     // CONFIRM removed — use PATCH_PERIOD(id) with {status:'confirmed'} (D-3)
     PATCH_PERIOD:        (id: string) => `${PM}/allocation/periods/${id}`,
+    ALLOCATION_REPORT: `${PM}/allocation-report`,
     ALLOTMENTS:      `${PM}/allotments`,
     ALLOTMENT_ACK:   (id: string) => `${PM}/allotments/${id}/acknowledge`,
     REDEMPTION_DECIDE: (id: string) => `${PM}/redemptions/${id}/decide`,

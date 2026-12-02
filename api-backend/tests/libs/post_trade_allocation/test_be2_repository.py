@@ -14,7 +14,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from app.libs.post_trade_allocation.repository import PostTradeAllocationRepository
-from app.models.post_trade_allocation import CrmPostTradeAllocation, CrmPostTradeAllocationCheck
+from app.models.post_trade_allocation import CrmPostTradeAllocation
 
 
 @pytest.fixture
@@ -116,20 +116,7 @@ def test_insert_document_returns_a_row_with_an_id(repo):
     assert (row.trade_date, row.version, row.document) == (date(2026, 6, 3), 1, "{}")
 
 
-def test_insert_check_stores_status_and_json_lists(session, repo):
-    row = repo.insert_document(date(2026, 6, 3), 1, "{}")
-
-    repo.insert_check(row.id, "rejected", [{"code": "E1"}], [])
-
-    check = session.get(CrmPostTradeAllocationCheck, row.id)
-    assert check.status == "rejected"
-    assert json.loads(check.errors) == [{"code": "E1"}]
-    assert json.loads(check.warnings) == []
-    assert check.checked_at is not None
-
-
 def test_repository_never_commits(session, repo):
     session.commit = MagicMock(side_effect=AssertionError("repository must not commit"))
 
-    row = repo.insert_document(date(2026, 6, 3), 1, "{}")
-    repo.insert_check(row.id, "accepted", [], [])
+    repo.insert_document(date(2026, 6, 3), 1, "{}")

@@ -145,18 +145,12 @@ class PostTradeAllocationService:
         if previous and document.content_key(doc) == document.content_key(previous):
             return None  # same statement content: nothing new to write
 
-        row = self.repo.insert_document(day, doc["version"], json.dumps(doc, ensure_ascii=False))
-        # The checker records a verdict; it never blocks the insert.
+        self.repo.insert_document(day, doc["version"], json.dumps(doc, ensure_ascii=False))
+        # The checker only alerts (log line); it never blocks the insert and stores nothing.
         try:
-            with self.db.begin_nested():
-                ctx = Context(
-                    fa_master, accounts, US_HOLIDAYS, today=datetime.now(_NY).date(), previous=previous
-                )
-                errors, warnings = check_issues(doc, ctx, signed=False)
-                status = status_of(errors, warnings)
-                self.repo.insert_check(
-                    row.id, status, [e.as_dict() for e in errors], [w.as_dict() for w in warnings]
-                )
+            ctx = Context(fa_master, accounts, US_HOLIDAYS, today=datetime.now(_NY).date(), previous=previous)
+            errors, warnings = check_issues(doc, ctx, signed=False)
+            status = status_of(errors, warnings)
             warn_counts = Counter(w.code for w in warnings)
             logger.log(
                 logging.ERROR if status == "rejected" else logging.INFO,
@@ -168,7 +162,7 @@ class PostTradeAllocationService:
                 [f"{c}x{n}" for c, n in warn_counts.items()],
             )
         except Exception:
-            logger.exception("PTA %s v%s: checker failed; document kept without a check row", day, doc["version"])
+            logger.exception("PTA %s v%s: checker failed; document kept", day, doc["version"])
         return doc["version"]
 
     # --- GET path: read the stored documents ---------------------------------

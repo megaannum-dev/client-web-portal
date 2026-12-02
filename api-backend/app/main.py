@@ -25,6 +25,7 @@ from app.core.portfolio_api import health as portfolio_api_health
 from app.libs.access.router import router as access_router
 from app.libs.access.scheduler import start_scheduler as start_override_expiry_scheduler
 from app.libs.allocation_matrix.router import router as allocation_matrix_router
+from app.libs.allocation_report.router import router as allocation_report_router
 from app.libs.allocation_matrix.scheduler import start_scheduler
 from app.libs.auth.router import router as auth_router
 from app.libs.chat.router import router as chat_router
@@ -153,6 +154,7 @@ app.include_router(auth_router, prefix="/api")
 app.include_router(users_router, prefix="/api")
 app.include_router(trade_models_router, prefix="/api")
 app.include_router(allocation_matrix_router, prefix="/api")
+app.include_router(allocation_report_router, prefix="/api")  # /api/pm/allocation-report
 app.include_router(post_trade_allocation_router, prefix="/api")
 # --- Internal (admin-portal) routes ---
 app.include_router(clients_router, prefix="/api")  # /api/rm/…

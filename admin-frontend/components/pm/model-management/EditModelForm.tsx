@@ -5,10 +5,10 @@ import { History, Check } from "@/lib/icons";
 import { Button } from "@/components/ui/Button";
 import { Modal, Ticks } from "@/components/pm/Shared";
 import { fmtMoney } from "@/lib/pm/format";
-import type { BookCode, Model } from "@/lib/pm/types";
+import type { BookCode, Model, ModelPermission } from "@/lib/pm/types";
 import { RequiredBooksField, canonicalBooks } from "./BookChips";
 import { updateModel as updateModelAction } from "@/app/(roles)/pm/model-management/actions";
-import { CategorySelect, CreateField, CreateTextArea } from "./CreateModelForm";
+import { CategorySelect, ContractCodeField, CreateField, CreateTextArea, PermissionsField, isValidCode } from "./CreateModelForm";
 import { parseFeePercent, formatFeePercent } from "@/lib/fee";
 import { useIbAccountRegistry } from "@/hooks/api/useIbAccountRegistry";
 import { MasterAccountField } from "./MasterAccountField";
@@ -49,6 +49,8 @@ export function EditModelForm({
   const [incentiveFee, setIncentiveFee] = useState(model.incentive_fee != null ? formatFeePercent(model.incentive_fee).replace("%", "") : "");
   const [masterIbAccount, setMasterIbAccount] = useState(model.master_ib_account ?? "");
   const [requiredBooks, setRequiredBooks] = useState<BookCode[]>(canonicalBooks(model.required_books));
+  const [code, setCode] = useState(model.code ?? "");
+  const [permissions, setPermissions] = useState<ModelPermission[]>(model.permissions ?? []);
   const booksLocked = model.status === "live";
   const { options: masterOptions, loading: mastersLoading } = useIbAccountRegistry();
 
@@ -111,12 +113,18 @@ export function EditModelForm({
     ) {
       patch.required_books = canonicalBooks(requiredBooks);
     }
+    const codeNext = code === "" ? null : code;
+    if (codeNext !== (model.code ?? null)) patch.code = codeNext;
+    const permissionsNext = permissions.length ? permissions : null;
+    if (JSON.stringify(permissionsNext) !== JSON.stringify(model.permissions?.length ? model.permissions : null)) {
+      patch.permissions = permissionsNext;
+    }
 
     return patch;
   };
 
   const save = () => {
-    if (!name.trim() || saving || requiredBooks.length === 0) return;
+    if (!name.trim() || saving || requiredBooks.length === 0 || !isValidCode(code)) return;
     const patch = buildPatch();
     if (Object.keys(patch).length === 0) {
       onClose();
@@ -146,7 +154,7 @@ export function EditModelForm({
             <History size={14} strokeWidth={2} />Changes are logged to the model&rsquo;s history
           </span>
           <Button variant="secondary" onClick={onClose}>Cancel</Button>
-          <Button icon={Check} disabled={!name.trim() || saving || requiredBooks.length === 0} onClick={save}>
+          <Button icon={Check} disabled={!name.trim() || saving || requiredBooks.length === 0 || !isValidCode(code)} onClick={save}>
             {saving ? "Saving…" : "Save changes"}
           </Button>
         </>
@@ -163,6 +171,8 @@ export function EditModelForm({
             locked={booksLocked}
           />
         </div>
+        <ContractCodeField value={code} onChange={setCode} />
+        <PermissionsField value={permissions} onChange={setPermissions} />
         <MasterAccountField
           value={masterIbAccount}
           onChange={setMasterIbAccount}

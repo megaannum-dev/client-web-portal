@@ -16,6 +16,7 @@ import {
   Settings,
   FolderOpen,
   FileUser,
+  FileCheck,
   type LucideIcon,
 } from "lucide-react";
 import { NotebookText, Receipt } from "@/lib/icons";
@@ -40,6 +41,7 @@ export type PageId =
   | "mobo.post-trade-allocation"
   | "pm.model-management"
   | "pm.allocation-matrix"
+  | "pm.allocation-report"
   | "pm.allotment-redemption"
   | "compliance.overview"
   | "compliance.review"
@@ -144,6 +146,13 @@ export const PAGES: Record<PageId, PageDef> = {
     path: "/pm/allocation-matrix",
     label: "Allocation Matrix",
     icon: Grid3x3,
+    subgroup: "Trade Management",
+  },
+  "pm.allocation-report": {
+    id: "pm.allocation-report",
+    path: "/pm/allocation-report",
+    label: "Allocation Report",
+    icon: FileCheck,
     subgroup: "Trade Management",
   },
   "mobo.post-trade-allocation": {

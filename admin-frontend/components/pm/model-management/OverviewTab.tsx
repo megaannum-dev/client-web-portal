@@ -26,6 +26,8 @@ export function OverviewTab({
         <Fact label="Model size" value={fmtMoney(m.size)} />
         <Fact label="Master IB Account" value={m.master_ib_account ?? "—"} />
         <Fact label="Books" value={<BookChips value={m.required_books} />} span />
+        <Fact label="Contract code" value={m.code ?? "—"} />
+        <Fact label="Permissions" value={m.permissions?.length ? m.permissions.map((p) => p[0].toUpperCase() + p.slice(1)).join(", ") : "—"} />
         <Fact label="Mgmt Fee" value={m.mgmt_fee != null ? formatFeePercent(m.mgmt_fee) : formatFeePercent(0.02)} />
         <Fact label="Incentive Fee" value={m.incentive_fee != null ? formatFeePercent(m.incentive_fee) : formatFeePercent(0.2)} />
         <Fact label="Category" value={m.category.length > 0 ? <Ticks symbols={m.category} /> : "—"} />

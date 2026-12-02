@@ -12,6 +12,7 @@ from decimal import Decimal
 from typing import IO, Any
 
 from fastapi import HTTPException, status
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -41,7 +42,11 @@ _TRACKED_FIELDS = (
     # its name or fee, and previously changeable with no trace.
     "master_ib_account",
     "required_books",
+    "code",
+    "permissions",
 )
+
+_CODE_TAKEN = "Model code is already in use."
 
 _BOOK_ORDER = ("dt", "pt", "inb")
 _MASTER_UNKNOWN = "Master IB account is not a configured account."
@@ -184,28 +189,38 @@ class ModelService:
         actor: str | None = None,
         master_ib_account: str | None = None,
         required_books: list[str] | None = None,
+        code: str | None = None,
+        permissions: list[str] | None = None,
     ) -> Model:
         if master_ib_account and master_ib_account not in _configured_masters():
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, _MASTER_UNKNOWN)
-        model = self.repo.create(
-            name=name,
-            category=category,
-            subscription_redemption=subscription_redemption,
-            symbols=symbols,
-            model_size=model_size,
-            description=description,
-            underlyings=underlyings,
-            risk=risk,
-            liquidity=liquidity,
-            reporting=reporting,
-            nav_perf=nav_perf,
-            mgmt_fee=mgmt_fee,
-            incentive_fee=incentive_fee,
-            master_ib_account=master_ib_account,
-            required_books=(
-                _canonical_books(required_books) if required_books is not None else None
-            ),
-        )
+        try:
+            model = self.repo.create(
+                name=name,
+                category=category,
+                subscription_redemption=subscription_redemption,
+                symbols=symbols,
+                model_size=model_size,
+                description=description,
+                underlyings=underlyings,
+                risk=risk,
+                liquidity=liquidity,
+                reporting=reporting,
+                nav_perf=nav_perf,
+                mgmt_fee=mgmt_fee,
+                incentive_fee=incentive_fee,
+                master_ib_account=master_ib_account,
+                required_books=(
+                    _canonical_books(required_books) if required_books is not None else None
+                ),
+                code=code,
+                permissions=permissions,
+            )
+        except IntegrityError as exc:
+            self.db.rollback()
+            if code is None:
+                raise
+            raise HTTPException(status.HTTP_409_CONFLICT, _CODE_TAKEN) from exc
         for s in model.symbols:
             self._log_symbol(
                 model.id, s.symbol, SymbolAuditOp.ADDED,
@@ -324,7 +339,13 @@ class ModelService:
             if entry is not None:
                 changed_fields.append(entry)
 
-        updated = self.repo.update(model_id, **updates)
+        try:
+            updated = self.repo.update(model_id, **updates)
+        except IntegrityError as exc:
+            self.db.rollback()
+            if updates.get("code") is None:
+                raise
+            raise HTTPException(status.HTTP_409_CONFLICT, _CODE_TAKEN) from exc
         if updated is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Model not found")
 

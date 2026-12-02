@@ -27,6 +27,7 @@ def _env_bool(name: str, default: bool) -> bool:
 
 PTA_SCHEDULER_ENABLED = _env_bool("PTA_SCHEDULER_ENABLED", True)
 IB_INGEST_ENABLED = _env_bool("IB_INGEST_ENABLED", True)
+ALLOCATION_INGEST_ENABLED = _env_bool("ALLOCATION_INGEST_ENABLED", True)  # Activity Flex archive
 PTA_SCHEDULER_TIME = os.getenv("PTA_SCHEDULER_TIME", "18:00")
 PTA_SCHEDULER_TZ = os.getenv("PTA_SCHEDULER_TZ", "America/New_York")
 PTA_SCHEDULER_DAYS = {
@@ -69,7 +70,7 @@ def _should_fire(now: datetime, fired_today: str | None) -> bool:
     return (now.hour, now.minute) >= (_TARGET_H, _TARGET_M)
 
 
-def _ingest_days(today: date, failed: set[date] = frozenset()) -> list[date]:
+def _ingest_days(today: date, failed: set[date] = frozenset(), archived=None) -> list[date]:  # type: ignore[no-untyped-def]
     """Weekdays with no archived statement, from the newest archived date
     (exclusive) through `today`, oldest first -- plus `today` itself
     unconditionally, so an amended statement overwrites the archived file
@@ -94,9 +95,10 @@ def _ingest_days(today: date, failed: set[date] = frozenset()) -> list[date]:
     it by itself. Days older than 365 days are skipped: IB Flex cannot serve
     them.
     """
-    from app.core.ib_ingest import archived_days
+    if archived is None:  # default: the trade-confirm archive; activity passes its own lister
+        from app.core.ib_ingest import archived_days as archived
 
-    days = archived_days()  # [] on a fresh install -- max([]) would raise
+    days = archived()  # [] on a fresh install -- max([]) would raise
     start = max(days) if days else today
     have = set(days)
 
@@ -157,6 +159,45 @@ async def _ingest_window(today: date) -> None:
             logger.exception("PTA scheduler: unexpected error ingesting %s", day)
 
 
+async def _ingest_activity_window(today: date) -> None:
+    """Archive the daily Activity Flex statement for every gap day, same
+    per-day isolation as `_ingest_window`. A failed day leaves no file, so
+    the next session's gap fill retries it."""
+    from app.core.flex_activity import (
+        ActivityParseError,
+        archived_activity_days,
+        ingest_activity_day,
+    )
+    from app.core.crm_contract import US_HOLIDAYS
+    from app.core.flex_query import FlexUnavailable
+    from app.core.ib_ingest import IngestFailed, MarketStillOpen
+
+    # Backstop, like _missing_document_days for trade-confirm: a day that failed
+    # while a LATER day succeeded sits behind the newest archived day, where the
+    # gap fill never looks. Every weekday since the first archived day with no
+    # file is handed in as `failed`, so it is retried each session until it lands.
+    have = archived_activity_days()
+    missing: set[date] = set()
+    if have:
+        d = min(have)
+        while d < today:
+            if d.weekday() < 5 and d not in US_HOLIDAYS and d not in have:
+                missing.add(d)
+            d += timedelta(days=1)
+
+    for day in _ingest_days(today, missing, archived=archived_activity_days):
+        try:
+            await asyncio.to_thread(ingest_activity_day, day)
+        except MarketStillOpen:
+            logger.info("PTA scheduler: %s activity not ingested — market still open", day)
+        except FlexUnavailable:
+            logger.warning("PTA scheduler: IB activity Flex unavailable for %s", day, exc_info=True)
+        except (IngestFailed, ActivityParseError):
+            logger.error("PTA scheduler: activity ingest failed for %s", day, exc_info=True)
+        except Exception:
+            logger.exception("PTA scheduler: unexpected error ingesting activity %s", day)
+
+
 def _missing_document_days() -> set[date]:
     """Trading days after the earliest stored document and before today (NY)
     that have no document, within the 365-day horizon. No documents at all ->
@@ -193,9 +234,11 @@ def _missing_document_days() -> set[date]:
 async def _run_scheduled() -> None:
     # Ingest strictly before the document run opens its DB session, so the
     # run's REPEATABLE READ snapshot never opens in front of the ingest's commit.
+    tz = ZoneInfo(PTA_SCHEDULER_TZ)
     if IB_INGEST_ENABLED:
-        tz = ZoneInfo(PTA_SCHEDULER_TZ)
         await _ingest_window(datetime.now(tz=tz).date())
+    if ALLOCATION_INGEST_ENABLED:
+        await _ingest_activity_window(datetime.now(tz=tz).date())
 
     if not PTA_SCHEDULER_ENABLED:
         logger.info("PTA scheduler: document run skipped (PTA_SCHEDULER_ENABLED=false)")
@@ -229,10 +272,8 @@ def start_scheduler() -> asyncio.Task | None:  # type: ignore[type-arg]
     (returns None) only when both are false. Gated separately so disabling
     the document run for a day never silently stops data ingestion -- every
     endpoint would keep returning 200 with stale data."""
-    if not (IB_INGEST_ENABLED or PTA_SCHEDULER_ENABLED):
-        logger.info(
-            "PTA scheduler disabled (IB_INGEST_ENABLED=false, PTA_SCHEDULER_ENABLED=false)"
-        )
+    if not (IB_INGEST_ENABLED or PTA_SCHEDULER_ENABLED or ALLOCATION_INGEST_ENABLED):
+        logger.info("PTA scheduler disabled (all of its gates are false)")
         return None
     task = asyncio.create_task(_scheduled_job(), name="pta_scheduler")
     logger.info(
