@@ -47,6 +47,7 @@ class Context:
     holidays: frozenset = US_HOLIDAYS
     today: dt.date | None = None                # the New York date; each format's date_rule decides what to do with it
     previous: dict | None = None                # the last accepted document for the trade date
+    known_differences: dict | None = None       # difference_id -> (trade_date, ib_account, kind) already sent; ib_difference rule difference.id_changed
 
 
 # ---- hashing (the bytes the CRM signs): canonical_body / body_sha256 come from app.core.signing --------------------
@@ -164,7 +165,7 @@ def check_issues(doc, ctx: Context, *, signed: bool) -> tuple[list[Issue], list[
         versions = sorted(v for k, v in FORMATS if k == kind)
         return [Issue("version.not_accepted", "document.schema_version",
                       f"this {kind} version is not accepted; PC accepts {versions}")], warnings
-    fills = doc.get("fills")
+    fills = doc.get("fills") or doc.get("differences")
     if isinstance(fills, list) and len(fills) > MAX_LINES:
         return [Issue("size.too_large", "document", f"{len(fills):,} lines; at most {MAX_LINES:,} in one document")], warnings
     errors.extend(i for i in _structural(doc, fmt.schema)

@@ -1,0 +1,374 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "ib_difference_v1.0.schema.json",
+  "title": "ib_difference v1.0",
+  "description": "New and changed differences the CRM found when it checked a trade date",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "description": "This document's format version",
+      "type": "string",
+      "const": "1.0"
+    },
+    "report_type": {
+      "description": "The document type",
+      "type": "string",
+      "const": "ib_difference"
+    },
+    "report_id": {
+      "description": "A new lower-case UUID for every document",
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "format": "uuid"
+    },
+    "trade_date": {
+      "description": "The trade date the CRM checked",
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+      "format": "date"
+    },
+    "as_of": {
+      "description": "When the CRM made it, with its UTC offset; inside the signing key's life",
+      "type": "string",
+      "format": "date-time"
+    },
+    "fa_master": {
+      "description": "The IB master account",
+      "type": "string",
+      "maxLength": 16
+    },
+    "prepared_by": {
+      "description": "The person or system that made it (a staff or system id)",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._-]{2,40}$"
+    },
+    "source": {
+      "description": "The IB report the CRM worked from",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ib_report_kind": {
+          "description": "flex_activity (an Activity Flex Query) or flex_trade_confirmation (a Trade Confirmation Flex Query); both carry the IB ids below",
+          "type": "string",
+          "enum": [
+            "flex_activity",
+            "flex_trade_confirmation"
+          ]
+        },
+        "ib_report_date": {
+          "description": "The report's date",
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "format": "date"
+        }
+      },
+      "required": [
+        "ib_report_kind",
+        "ib_report_date"
+      ]
+    },
+    "post_trade_version": {
+      "description": "The post-trade booking version it compared; null if none was booked",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 1
+    },
+    "difference_count": {
+      "description": "How many are listed (0: checked, nothing new)",
+      "type": "integer",
+      "minimum": 0
+    },
+    "differences": {
+      "description": "New differences, and updates to earlier ones; leaving one out never closes it",
+      "type": "array",
+      "items": {
+        "description": "One difference between IB's reports and PC's rows",
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "difference_id": {
+            "description": "The CRM's id: unique for all time, never reused; a later row naming it updates it. Recommended form: D-<YYYYMMDD of its trade date>-<4 digits>",
+            "type": "string",
+            "pattern": "^[A-Za-z0-9._:-]{1,64}$"
+          },
+          "trade_date": {
+            "description": "The trade date the difference is about (on or before the date checked)",
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+            "format": "date"
+          },
+          "status": {
+            "description": "open or resolved; the latest row naming the id is its state",
+            "type": "string",
+            "enum": [
+              "open",
+              "resolved"
+            ]
+          },
+          "kind": {
+            "description": "What differs",
+            "type": "string",
+            "enum": [
+              "split_differs",
+              "missing_at_ib",
+              "missing_in_pc",
+              "price_differs",
+              "commission_differs",
+              "position_differs",
+              "other"
+            ]
+          },
+          "ib_account": {
+            "description": "The client sub-account",
+            "type": "string",
+            "pattern": "^(U|DU|F|DF)[0-9]{5,9}$"
+          },
+          "order_ref": {
+            "description": "PC's order reference, when known",
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[A-Za-z0-9._:-]{1,64}$"
+          },
+          "ib_order_id": {
+            "description": "IB's IBOrderID, when known",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1
+          },
+          "ib_trade_id": {
+            "description": "IB's TradeID, when known",
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[A-Za-z0-9._:-]{1,64}$"
+          },
+          "ib_exec_id": {
+            "description": "IB's IBExecID, when known",
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[A-Za-z0-9._:-]{1,64}$"
+          },
+          "side": {
+            "description": "BUY or SELL, for a difference about a line",
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "BUY",
+              "SELL",
+              null
+            ]
+          },
+          "instrument": {
+            "description": "The contract as IB reports it",
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "ib_conid": {
+                "description": "IB's contract id (Conid): the contract's identity",
+                "type": "integer",
+                "minimum": 1
+              },
+              "asset_category": {
+                "description": "IB's AssetCategory",
+                "type": "string",
+                "enum": [
+                  "STK",
+                  "OPT",
+                  "FUT",
+                  "FOP"
+                ]
+              },
+              "symbol": {
+                "description": "IB's Symbol (the underlying for options)",
+                "type": "string",
+                "pattern": "^[A-Z0-9][A-Z0-9./ -]{0,23}$"
+              },
+              "trading_class": {
+                "description": "IB's TradingClass (SPX or SPXW, say), for people reading it",
+                "type": "string",
+                "pattern": "^[A-Z0-9 .-]{1,16}$"
+              },
+              "currency": {
+                "description": "ISO currency the price is in",
+                "type": "string",
+                "pattern": "^[A-Z]{3}$"
+              },
+              "multiplier": {
+                "description": "IB's Multiplier (1 for stock, 100 for most options)",
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "expiry": {
+                "description": "Expiry, for options and futures",
+                "type": "string",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                "format": "date"
+              },
+              "strike": {
+                "description": "Strike, for options",
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "right": {
+                "description": "C or P, for options",
+                "type": "string",
+                "enum": [
+                  "C",
+                  "P"
+                ]
+              }
+            },
+            "required": [
+              "ib_conid",
+              "asset_category",
+              "symbol",
+              "currency",
+              "multiplier"
+            ]
+          },
+          "currency": {
+            "description": "ISO currency of the price and commission figures",
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[A-Z]{3}$"
+          },
+          "pc_has": {
+            "description": "One side's figures; give the ones that differ",
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "quantity": {
+                "description": "Shares or contracts, 0 or more (side gives the direction)",
+                "type": "number",
+                "minimum": 0
+              },
+              "price": {
+                "description": "Price, as in a line",
+                "type": "number",
+                "minimum": 0
+              },
+              "ib_commission": {
+                "description": "Commission as IB reports it, as in a line (a charge is negative)",
+                "type": "number"
+              },
+              "position": {
+                "description": "Position at the end of the difference's trade date, signed (short is negative)",
+                "type": "number"
+              }
+            },
+            "required": []
+          },
+          "ib_has": {
+            "description": "One side's figures; give the ones that differ",
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "quantity": {
+                "description": "Shares or contracts, 0 or more (side gives the direction)",
+                "type": "number",
+                "minimum": 0
+              },
+              "price": {
+                "description": "Price, as in a line",
+                "type": "number",
+                "minimum": 0
+              },
+              "ib_commission": {
+                "description": "Commission as IB reports it, as in a line (a charge is negative)",
+                "type": "number"
+              },
+              "position": {
+                "description": "Position at the end of the difference's trade date, signed (short is negative)",
+                "type": "number"
+              }
+            },
+            "required": []
+          },
+          "resolution": {
+            "description": "How it was resolved; required when resolved. A code, not free text: details stay in the CRM",
+            "type": "string",
+            "enum": [
+              "ib_corrected",
+              "crm_corrected",
+              "pc_corrected",
+              "raised_in_error",
+              "other"
+            ]
+          }
+        },
+        "required": [
+          "difference_id",
+          "trade_date",
+          "status",
+          "kind",
+          "ib_account",
+          "pc_has",
+          "ib_has"
+        ]
+      }
+    },
+    "integrity": {
+      "description": "Body SHA-256, key id and Ed25519 signature, exactly as in FORMAT.md",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "body_sha256": {
+          "description": "SHA-256 of the canonical body, hex",
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "key_id": {
+          "description": "The id of the CRM key that signed it",
+          "type": "string",
+          "maxLength": 64
+        },
+        "signature": {
+          "description": "Base64 Ed25519 signature over the canonical body",
+          "type": "string"
+        }
+      },
+      "required": [
+        "body_sha256",
+        "key_id",
+        "signature"
+      ]
+    }
+  },
+  "required": [
+    "schema_version",
+    "report_type",
+    "report_id",
+    "trade_date",
+    "as_of",
+    "fa_master",
+    "prepared_by",
+    "source",
+    "post_trade_version",
+    "difference_count",
+    "differences",
+    "integrity"
+  ]
+}
