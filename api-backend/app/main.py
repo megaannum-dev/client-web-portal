@@ -20,6 +20,7 @@ import app.models.users as _models_users  # noqa: F401 — registers User with B
 from app.core.config import get_settings
 from app.core.errors import GENERIC_500
 from app.core.portfolio_api import PortfolioApiUnavailable
+from app.core.signing import SigningUnavailable, ensure_key
 from app.core.portfolio_api import health as portfolio_api_health
 from app.libs.access.router import router as access_router
 from app.libs.access.scheduler import start_scheduler as start_override_expiry_scheduler
@@ -54,6 +55,16 @@ async def lifespan(_: FastAPI):  # type: ignore[type-arg]
             "Fail-closed: firebase_auth_disabled cannot be enabled when APP_ENV=production."
         )
     assert_upload_window_valid()
+    key_id = settings.crm_signing_key_id
+    if not key_id:
+        logger.warning("CRM_SIGNING_KEY_ID is not set: documents are written unsigned (provisional).")
+    else:
+        try:
+            fp, created = ensure_key(key_id)
+            logger.info("CRM signing key %s %s, fingerprint %s", key_id, "generated" if created else "ready", fp)
+        except (SigningUnavailable, ValueError, OSError) as exc:
+            # ponytail: warn, don't fail closed — unsigned documents fall back to provisional
+            logger.error("CRM signing key %s unavailable: %s", key_id, exc)
     try:
         status = portfolio_api_health()
         logger.info(
