@@ -30,6 +30,12 @@ class Settings(BaseSettings):
     storage_root_ib_flex: str | None = None  # default: {storage_root}/ib_flex
     storage_root_ic_notes: str | None = None  # default: {storage_root}/ic_notes
     storage_root_sop: str | None = None  # default: {storage_root}/sop
+    storage_root_signing_keys: str | None = None  # default: {storage_root}/signing_keys
+
+    # Active CRM document-signing key id (a subdir of the signing_keys bucket). Unset =
+    # signing unavailable, documents stay provisional. get_settings is cached, so a
+    # change needs a restart.
+    crm_signing_key_id: str | None = None
 
     # Newest trading day the allocation scan may reach, as YYYYMMDD. Left
     # unset it resolves to the newest day the IB flex archive holds records
