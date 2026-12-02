@@ -55,6 +55,7 @@ class ClientRow:
     # raw room-member uids -- FE enables the Client Room composer only for these
     assigned_rm_uid: str | None = None
     asst_rm_uid: str | None = None
+    client_ref: str | None = None  # contract reference, read-only
 
 
 @dataclass(frozen=True)
@@ -121,6 +122,7 @@ class ClientRepository:
                 ClientProfile.relationship_notes,
                 ClientProfile.assigned_rm_uid,
                 ClientProfile.asst_rm_uid,
+                ClientProfile.client_ref,
             )
             .outerjoin(RM, RM.firebase_uid == ClientProfile.assigned_rm_uid)
             .outerjoin(RMProfile, RMProfile.user_id == RM.id)
@@ -253,4 +255,5 @@ class ClientRepository:
             relationship_notes=r.relationship_notes,
             assigned_rm_uid=r.assigned_rm_uid,
             asst_rm_uid=r.asst_rm_uid,
+            client_ref=r.client_ref,
         )

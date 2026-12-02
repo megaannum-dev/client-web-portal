@@ -153,6 +153,8 @@ class User(Base):
 
 def new_client_ref() -> str:
     """`C-` + 8 base32 chars (A-Z2-7): the opaque client id CRM documents carry."""
+    # ponytail: no retry on a unique collision (32^8 space; ClientProfile is built
+    # in 4 places, no shared helper). The insert would 500 once -- add a retry if clients reach millions.
     return "C-" + "".join(secrets.choice("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567") for _ in range(8))
 
 
