@@ -1,12 +1,11 @@
 """CRM post-trade-allocation contract: the JSON Schema file judges structure, code judges the cross-field rules.
 
 Ported from the kit's check_records.py / crmfile.py (v1.2). Field definitions live ONLY in the schema files under
-`schemas/`; nothing here lists fields. Signature / key verification is not done here (a later unit).
+`schemas/`; nothing here lists fields. Hashing comes from `app.core.signing`; signature / key verification is not done here (a later unit).
 """
 from __future__ import annotations
 
 import datetime as dt
-import hashlib
 import json
 import re
 from dataclasses import dataclass, field
@@ -14,6 +13,8 @@ from pathlib import Path
 from typing import Callable
 
 import jsonschema
+
+from app.core.signing import body_sha256, canonical_body  # noqa: F401  (canonical_body re-exported for tests)
 
 MAX_LINES = 10_000                      # fills in one document
 SCHEMA_DIR = Path(__file__).parent / "schemas"
@@ -47,16 +48,7 @@ class Context:
     previous: dict | None = None                # the last accepted document for the trade date
 
 
-# ---- hashing (the bytes the CRM signs) -----------------------------------------------------------------------------
-
-def canonical_body(doc) -> bytes:
-    body = {k: v for k, v in doc.items() if k != "integrity"}
-    return json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-
-
-def body_sha256(doc) -> str:
-    return hashlib.sha256(canonical_body(doc)).hexdigest()
-
+# ---- hashing (the bytes the CRM signs): canonical_body / body_sha256 come from app.core.signing --------------------
 
 # ---- format checkers for the schema's "format" keywords (non-strings are the schema's `type` rule's business) ------
 
