@@ -4,10 +4,10 @@ services:
     container_name: portal-mariadb
     restart: unless-stopped
     environment:
-      MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD:}
-      MARIADB_DATABASE: ${MARIADB_DATABASE:}
-      MARIADB_USER: ${MARIADB_USER:}
-      MARIADB_PASSWORD: ${MARIADB_PASSWORD:}
+      MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD:-}
+      MARIADB_DATABASE: ${MARIADB_DATABASE:-}
+      MARIADB_USER: ${MARIADB_USER:-}
+      MARIADB_PASSWORD: ${MARIADB_PASSWORD:-}
     command: >
       --character-set-server=utf8mb4
       --collation-server=utf8mb4_unicode_ci
