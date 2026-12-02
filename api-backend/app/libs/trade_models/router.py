@@ -141,6 +141,8 @@ def create_model(
         actor=actor.firebase_uid,
         master_ib_account=body.master_ib_account,
         required_books=body.required_books,
+        code=body.code,
+        permissions=body.permissions,
     )
 
 
