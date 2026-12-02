@@ -36,6 +36,11 @@ from app.models.allocation_report import (  # noqa: F401
     CrmAllocationSnapshot,
     PcAllocationStatus,
 )
+from app.models.crm_records import (  # noqa: F401
+    CrmIbDifference,
+    PcOrderSplit,
+    PcRecordStatus,
+)
 from app.models.onboarding import (  # noqa: F401
     ClientOnboarding,
     OnboardingDocument,

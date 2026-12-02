@@ -15,6 +15,7 @@ import app.models.pm  # noqa: F401
 import app.models.pc_data  # noqa: F401
 import app.models.post_trade_allocation  # noqa: F401
 import app.models.allocation_report  # noqa: F401
+import app.models.crm_records  # noqa: F401
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.
