@@ -9,8 +9,11 @@ Key layout, under the `signing_keys` storage bucket:
     signing_keys/<key_id>/public.pem    SubjectPublicKeyInfo, shareable
     (the <key_id> directory is mode 0755 so public.pem can be fetched over SFTP)
 
-Rotation = a new key_id subdir and a new CRM_SIGNING_KEY_ID. The old private.pem is
-deleted by hand; its public.pem stays so old documents remain verifiable.
+The active key is CRM_SIGNING_KEY_ID when set, otherwise the newest key_id subdir that
+still holds a private.pem. Rotation = generate a new key_id; being the newest, it signs the
+very next document (no restart: the folder is re-read on every sign). To keep the old key
+signing until PC has the new public key, pin CRM_SIGNING_KEY_ID to the old id first. The
+old private.pem is deleted by hand; its public.pem stays so old documents remain verifiable.
 
 No passphrase, by decision. Ceiling: anyone who can read the folder or its backups can
 sign as us.
@@ -21,6 +24,7 @@ import hashlib
 import json
 import os
 import re
+from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 
@@ -64,6 +68,25 @@ def key_paths(key_id: str) -> tuple[Path, Path]:
         raise ValueError(f"invalid key_id: {key_id!r}")
     d = _bucket_root(Bucket.SIGNING_KEYS) / key_id
     return d / "private.pem", d / "public.pem"
+
+
+def new_key_id() -> str:
+    """A fresh id for a key nobody named, e.g. crm-20261202-034501 (UTC)."""
+    return datetime.now(timezone.utc).strftime("crm-%Y%m%d-%H%M%S")
+
+
+def active_key_id() -> str | None:
+    """CRM_SIGNING_KEY_ID if set, else the newest key_id subdir holding a private.pem; None if none."""
+    override = get_settings().crm_signing_key_id
+    if override:
+        return override
+    root = _bucket_root(Bucket.SIGNING_KEYS)
+    keys = [p for p in root.glob("*/private.pem") if KEY_ID_RE.match(p.parent.name)]
+    if not keys:
+        return None
+    # ponytail: "newest" = private.pem mtime (written once, never touched again). A restore that
+    # resets mtimes can reorder keys; pin CRM_SIGNING_KEY_ID if that ever happens.
+    return max(keys, key=lambda p: (p.stat().st_mtime, p.parent.name)).parent.name
 
 
 def _der(public_key: Ed25519PublicKey) -> bytes:
@@ -142,7 +165,7 @@ def _active_key(key_id: str) -> Ed25519PrivateKey:
 
 
 def signing_available() -> bool:
-    key_id = get_settings().crm_signing_key_id
+    key_id = active_key_id()
     if not key_id:
         return False
     try:
@@ -153,9 +176,9 @@ def signing_available() -> bool:
 
 
 def sign(doc: dict) -> dict:
-    key_id = get_settings().crm_signing_key_id
+    key_id = active_key_id()
     if not key_id:
-        raise SigningUnavailable("CRM_SIGNING_KEY_ID is not set")
+        raise SigningUnavailable("no signing key: none generated and CRM_SIGNING_KEY_ID is not set")
     try:
         key = _active_key(key_id)
     except ValueError as e:

@@ -87,13 +87,48 @@ def test_missing_private_refuses():
         signing.ensure_key("test-key")
 
 
-def test_unset_key_id_unavailable(monkeypatch):
-    signing.ensure_key("test-key")
+def _no_override(monkeypatch):
     monkeypatch.delenv("CRM_SIGNING_KEY_ID")
     _reset()
+
+
+def _make(key_id, mtime):
+    signing.ensure_key(key_id)
+    os.utime(signing.key_paths(key_id)[0], (mtime, mtime))
+
+
+def test_no_override_and_no_key_unavailable(monkeypatch):
+    _no_override(monkeypatch)
+    assert signing.active_key_id() is None
     assert not signing.signing_available()
     with pytest.raises(signing.SigningUnavailable):
         signing.sign({"a": 1})
+
+
+def test_newest_key_signs_by_default(monkeypatch):
+    _no_override(monkeypatch)
+    _make("old", 1_000_000)
+    _make("new", 2_000_000)
+    assert signing.active_key_id() == "new"
+    assert signing.sign({"a": 1})["integrity"]["key_id"] == "new"
+
+
+def test_retired_key_is_skipped(monkeypatch):
+    _no_override(monkeypatch)
+    _make("old", 1_000_000)
+    _make("new", 2_000_000)
+    signing.key_paths("new")[0].unlink()  # private.pem deleted = retired
+    assert signing.active_key_id() == "old"
+
+
+def test_override_beats_newest():
+    _make("test-key", 1_000_000)
+    _make("newer", 2_000_000)
+    assert signing.active_key_id() == "test-key"
+
+
+def test_new_key_id_is_valid():
+    assert signing.KEY_ID_RE.match(signing.new_key_id())
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")

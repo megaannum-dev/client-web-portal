@@ -32,9 +32,9 @@ class Settings(BaseSettings):
     storage_root_sop: str | None = None  # default: {storage_root}/sop
     storage_root_signing_keys: str | None = None  # default: {storage_root}/signing_keys
 
-    # Active CRM document-signing key id (a subdir of the signing_keys bucket). Unset =
-    # signing unavailable, documents stay provisional. get_settings is cached, so a
-    # change needs a restart.
+    # Override for the CRM document-signing key id (a subdir of the signing_keys bucket).
+    # Unset = the newest key in that bucket signs, and startup creates one if there is none
+    # (see app/core/signing.py). get_settings is cached, so a change needs a restart.
     crm_signing_key_id: str | None = None
 
     # Newest trading day the allocation scan may reach, as YYYYMMDD. Left
