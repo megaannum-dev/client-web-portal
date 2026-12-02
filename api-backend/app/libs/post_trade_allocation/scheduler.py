@@ -28,6 +28,7 @@ def _env_bool(name: str, default: bool) -> bool:
 PTA_SCHEDULER_ENABLED = _env_bool("PTA_SCHEDULER_ENABLED", True)
 IB_INGEST_ENABLED = _env_bool("IB_INGEST_ENABLED", True)
 ALLOCATION_INGEST_ENABLED = _env_bool("ALLOCATION_INGEST_ENABLED", True)  # Activity Flex archive
+IB_DIFFERENCE_ENABLED = _env_bool("IB_DIFFERENCE_ENABLED", False)  # ib_difference rows after the PTA run
 PTA_SCHEDULER_TIME = os.getenv("PTA_SCHEDULER_TIME", "18:00")
 PTA_SCHEDULER_TZ = os.getenv("PTA_SCHEDULER_TZ", "America/New_York")
 PTA_SCHEDULER_DAYS = {
@@ -262,6 +263,25 @@ async def _run_scheduled() -> None:
     except Exception:
         db.rollback()
         logger.exception("PTA scheduler: run failed")
+    finally:
+        db.close()
+
+    if IB_DIFFERENCE_ENABLED:
+        await _run_differences()
+
+
+async def _run_differences() -> None:
+    """Check the new bookings against PC's rows: writes the day's ib_difference rows."""
+    from app.core.database import SessionLocal
+    from app.libs.reconciliation.report import generate_differences
+
+    db = SessionLocal()
+    try:
+        written = await asyncio.to_thread(generate_differences, db)
+        logger.info("ib_difference: %s row(s) written (%s)", len(written), ", ".join(f"{d} #{i}" for d, i in written))
+    except Exception:
+        db.rollback()
+        logger.exception("ib_difference: run failed")
     finally:
         db.close()
 
