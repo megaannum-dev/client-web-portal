@@ -68,6 +68,9 @@ PAGE_META: Final[dict[str, PageMeta]] = {
     "pm.allocation-matrix": PageMeta(
         "pm.allocation-matrix", "Trade Management", "Allocation Matrix", "/pm/allocation-matrix"
     ),
+    "pm.allocation-report": PageMeta(
+        "pm.allocation-report", "Trade Management", "Allocation Report", "/pm/allocation-report"
+    ),
     "mobo.post-trade-allocation": PageMeta(
         "mobo.post-trade-allocation",
         "Trade Management",
@@ -106,7 +109,7 @@ PAGE_META: Final[dict[str, PageMeta]] = {
     ),
 }
 
-PAGE_IDS: Final[frozenset[str]] = frozenset(PAGE_META)  # 18 members
+PAGE_IDS: Final[frozenset[str]] = frozenset(PAGE_META)
 
 
 # (granted at VIEW, ADDED at EDIT). EDIT is a superset: a user at EDIT holds
@@ -151,6 +154,8 @@ PAGE_ACTIONS: Final[dict[str, tuple[frozenset[Action], frozenset[Action]]]] = {
     # ---- PM ----
     "pm.model-management": (fs(Action.MODEL_VIEW), fs(Action.MODEL_WRITE)),
     "pm.allocation-matrix": (fs(Action.ALLOCATION_VIEW), fs(Action.ALLOCATION_WRITE)),
+    # GET /pm/allocation-report/{draft,snapshots} at VIEW; POST /approve (sign + insert) at EDIT.
+    "pm.allocation-report": (fs(Action.ALLOCATION_REPORT_VIEW), fs(Action.ALLOCATION_REPORT_APPROVE)),
     # BE-22 (C-12/D-16): `view` now reads the page (GET /pm/allotments) and nothing
     # else; `edit` adds acknowledge/decide -- exactly what PM (the only role that
     # held this page before D-11) has today. Was: (fs(ALLOTMENT_ACKNOWLEDGE), fs()) --
