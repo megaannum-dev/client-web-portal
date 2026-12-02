@@ -11,6 +11,9 @@ class Action(str, enum.Enum):
     MODEL_WRITE = "pm:model_write"
     ALLOCATION_VIEW = "pm:allocation_view"
     ALLOCATION_WRITE = "pm:allocation_write"
+    # Allocation report (CRM -> PC contract v1.2)
+    ALLOCATION_REPORT_VIEW = "pm:allocation_report_view"
+    ALLOCATION_REPORT_APPROVE = "pm:allocation_report_approve"
     # Post-Trade Allocation — feature 011 (BE-4)
     POST_TRADE_ALLOCATION_VIEW = "mobo:pta_view"
     # Trade Reconciliation — feature 012 (BE-1)
