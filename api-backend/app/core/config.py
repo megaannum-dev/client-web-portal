@@ -52,6 +52,7 @@ class Settings(BaseSettings):
     ib_flex_transport: str = "stored"  # "stored" (read Bucket.IB_FLEX) | "live" (Flex Web Service)
     ib_flex_token: str | None = None
     ib_flex_query_id: str | None = None
+    ib_flex_activity_query_id: str | None = None  # Activity Flex ("AF"); same token
     ib_flex_cache_ttl_seconds: int = 900
 
     # Master accounts and the client accounts configured under each.
