@@ -6,16 +6,12 @@ transaction boundary.
 
 from __future__ import annotations
 
-import json
-from datetime import date, datetime, timezone
+from datetime import date
 
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from app.models.post_trade_allocation import (
-    CrmPostTradeAllocation,
-    CrmPostTradeAllocationCheck,
-)
+from app.models.post_trade_allocation import CrmPostTradeAllocation
 
 
 class PostTradeAllocationRepository:
@@ -76,15 +72,3 @@ class PostTradeAllocationRepository:
         self.db.add(row)
         self.db.flush()
         return row
-
-    def insert_check(self, pta_id: int, status: str, errors: list[dict], warnings: list[dict]) -> None:
-        self.db.add(
-            CrmPostTradeAllocationCheck(
-                pta_id=pta_id,
-                checked_at=datetime.now(timezone.utc),
-                status=status,
-                errors=json.dumps(errors, ensure_ascii=False),
-                warnings=json.dumps(warnings, ensure_ascii=False),
-            )
-        )
-        self.db.flush()

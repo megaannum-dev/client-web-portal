@@ -6,6 +6,7 @@ Run: .venv/Scripts/python.exe -m pytest -q tests/libs/post_trade_allocation/test
 from __future__ import annotations
 
 import json
+import logging
 from datetime import date
 from types import SimpleNamespace
 
@@ -14,10 +15,7 @@ import pytest
 from app.libs.post_trade_allocation import service as service_module
 from app.libs.post_trade_allocation.contract import Issue
 from app.libs.post_trade_allocation.service import PostTradeAllocationService
-from app.models.post_trade_allocation import (
-    CrmPostTradeAllocation,
-    CrmPostTradeAllocationCheck,
-)
+from app.models.post_trade_allocation import CrmPostTradeAllocation
 from tests.libs.post_trade_allocation.conftest import make_fill, use_archive
 
 WED = date(2026, 6, 3)
@@ -44,10 +42,11 @@ def test_no_archive_at_all_writes_nothing(session, service):
     assert _docs(session) == []
 
 
-def test_first_run_writes_v1_and_a_check_row(session, service):
+def test_first_run_writes_v1_and_logs_the_check(session, service, caplog):
     use_archive(records={"20260603": [make_fill()]})
 
-    assert service.run() == [(WED, 1)]
+    with caplog.at_level(logging.INFO, logger=service_module.logger.name):
+        assert service.run() == [(WED, 1)]
 
     [row] = _docs(session)
     doc = json.loads(row.document)
@@ -55,9 +54,7 @@ def test_first_run_writes_v1_and_a_check_row(session, service):
     assert doc["version"] == 1
     assert doc["supersedes"] is None
     assert doc["fill_count"] == 1
-    check = session.get(CrmPostTradeAllocationCheck, row.id)
-    assert check is not None
-    assert check.status in ("accepted", "accepted_with_warnings", "rejected")
+    assert any("check=" in r.getMessage() for r in caplog.records)
 
 
 def test_rerun_on_the_same_statement_writes_nothing_new(session, service):
@@ -117,7 +114,7 @@ def test_missing_statement_is_skipped_and_retried_next_run(session, service, mon
     assert service.run() == [(WED, 1)]
 
 
-def test_checker_exception_keeps_the_document_and_writes_no_check_row(session, service, monkeypatch):
+def test_checker_exception_keeps_the_document(session, service, monkeypatch):
     use_archive(records={"20260603": [make_fill()]})
 
     def boom(*a, **k):
@@ -127,21 +124,21 @@ def test_checker_exception_keeps_the_document_and_writes_no_check_row(session, s
 
     assert service.run() == [(WED, 1)]
     assert len(_docs(session)) == 1
-    assert session.query(CrmPostTradeAllocationCheck).count() == 0
 
 
-def test_rejected_document_is_still_inserted_with_status_rejected(session, service, monkeypatch):
+def test_rejected_document_is_still_inserted_and_logged_as_error(session, service, monkeypatch, caplog):
     use_archive(records={"20260603": [make_fill()]})
     monkeypatch.setattr(
         service_module, "check_issues", lambda *a, **k: ([Issue("x.bad", "document", "bad")], [])
     )
 
-    assert service.run() == [(WED, 1)]
+    with caplog.at_level(logging.INFO, logger=service_module.logger.name):
+        assert service.run() == [(WED, 1)]
 
-    [row] = _docs(session)
-    check = session.get(CrmPostTradeAllocationCheck, row.id)
-    assert check.status == "rejected"
-    assert json.loads(check.errors)[0]["code"] == "x.bad"
+    assert len(_docs(session)) == 1
+    [rec] = [r for r in caplog.records if "check=" in r.getMessage()]
+    assert rec.levelno == logging.ERROR
+    assert "check=rejected" in rec.getMessage() and "x.bad" in rec.getMessage()
 
 
 def test_more_than_one_fa_master_is_a_runtime_error(session, service, monkeypatch):

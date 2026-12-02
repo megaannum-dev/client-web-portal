@@ -5,7 +5,7 @@
 # Run: cd api-backend && .venv/Scripts/python.exe -m pytest -q tests/models/test_post_trade_allocation.py
 
 import uuid
-from datetime import date, datetime
+from datetime import date
 from decimal import Decimal
 
 import pytest
@@ -25,10 +25,7 @@ def assert_money_equal(actual: Decimal, expected: Decimal) -> None:
 
 from app.core.database import Base
 from app.models.pm import AllocationPeriod, Model
-from app.models.post_trade_allocation import (
-    CrmPostTradeAllocation,
-    CrmPostTradeAllocationCheck,
-)
+from app.models.post_trade_allocation import CrmPostTradeAllocation
 from app.models.users import User
 
 
@@ -76,13 +73,13 @@ def user(session):
 
 
 # ---------------------------------------------------------------------------
-# CRM contract v1.2 — crm_post_trade_allocations (+ CRM-only checks)
+# CRM contract v1.2 — crm_post_trade_allocations
 # ---------------------------------------------------------------------------
 
 
-def test_crm_pta_tables_in_metadata():
+def test_crm_pta_table_in_metadata():
     assert "crm_post_trade_allocations" in Base.metadata.tables
-    assert "crm_post_trade_allocation_checks" in Base.metadata.tables
+    assert "crm_post_trade_allocation_checks" not in Base.metadata.tables
 
 
 def _crm_row(version, trade_date=date(2026, 12, 1)):
@@ -102,35 +99,6 @@ def test_crm_pta_duplicate_trade_date_version_rejected(session):
     session.add(_crm_row(1))
     session.commit()
     session.add(_crm_row(1))
-    with pytest.raises(IntegrityError):
-        session.commit()
-
-
-def test_crm_pta_check_row_fk(session):
-    pta = _crm_row(1)
-    session.add(pta)
-    session.commit()
-    session.add(
-        CrmPostTradeAllocationCheck(
-            pta_id=pta.id,
-            checked_at=datetime(2026, 12, 1, 9, 0, 0),
-            status="ok",
-            errors="[]",
-            warnings="[]",
-        )
-    )
-    session.commit()
-    assert session.get(CrmPostTradeAllocationCheck, pta.id).status == "ok"
-
-    session.add(
-        CrmPostTradeAllocationCheck(
-            pta_id=pta.id + 999,
-            checked_at=datetime(2026, 12, 1, 9, 0, 0),
-            status="ok",
-            errors="[]",
-            warnings="[]",
-        )
-    )
     with pytest.raises(IntegrityError):
         session.commit()
 

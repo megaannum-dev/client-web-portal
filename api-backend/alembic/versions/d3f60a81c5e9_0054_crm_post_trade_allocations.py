@@ -8,9 +8,6 @@ CRM <-> PC contract v1.2: adds crm_post_trade_allocations, the versioned
 post-trade allocation document the CRM publishes for PC to read (one row per
 (trade_date, version)). Not signed yet; signing lands on its own branch.
 
-Also adds crm_post_trade_allocation_checks, a CRM-internal table holding the
-checker result for each allocation row. It is never granted to PC.
-
 Hand-written; do not autogenerate. The agent does not run this revision.
 """
 
@@ -46,24 +43,7 @@ def upgrade() -> None:
         sa.UniqueConstraint("trade_date", "version", name="one_per_version"),
         **_TABLE_OPTS,
     )
-    op.create_table(
-        "crm_post_trade_allocation_checks",
-        sa.Column(
-            "pta_id",
-            mysql.BIGINT(unsigned=True),
-            sa.ForeignKey("crm_post_trade_allocations.id", ondelete="CASCADE"),
-            primary_key=True,
-        ),
-        sa.Column("checked_at", mysql.DATETIME(fsp=6), nullable=False),
-        sa.Column("status", sa.String(32), nullable=False),
-        sa.Column("errors", mysql.LONGTEXT(), nullable=False),
-        sa.Column("warnings", mysql.LONGTEXT(), nullable=False),
-        sa.CheckConstraint("JSON_VALID(errors)"),
-        sa.CheckConstraint("JSON_VALID(warnings)"),
-        **_TABLE_OPTS,
-    )
 
 
 def downgrade() -> None:
-    op.drop_table("crm_post_trade_allocation_checks")
     op.drop_table("crm_post_trade_allocations")

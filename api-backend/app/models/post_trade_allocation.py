@@ -10,9 +10,7 @@ from sqlalchemy import (
     Integer,
     Text,
     DateTime,
-    ForeignKey,
     Index,
-    String,
     UniqueConstraint,
     func,
 )
@@ -22,7 +20,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.core.database import Base
 
 # ---------------------------------------------------------------------------
-# CRM <-> PC contract v1.2 — crm_post_trade_allocations (+ CRM-only checks)
+# CRM <-> PC contract v1.2 — crm_post_trade_allocations
 # ---------------------------------------------------------------------------
 # Mirrors migration 0054. Variants keep MySQL types exact while letting sqlite
 # create_all autoincrement the PK. created_at uses CURRENT_TIMESTAMP (the
@@ -51,20 +49,3 @@ class CrmPostTradeAllocation(Base):
         Integer().with_variant(mysql.INTEGER(unsigned=True), "mysql"), nullable=False
     )
     document: Mapped[str] = mapped_column(_LONGTEXT, nullable=False)
-
-
-class CrmPostTradeAllocationCheck(Base):
-    """CRM-internal checker result per allocation row; never granted to PC."""
-
-    __tablename__ = "crm_post_trade_allocation_checks"
-
-    pta_id: Mapped[int] = mapped_column(
-        _BIGINT_PK,
-        ForeignKey("crm_post_trade_allocations.id", ondelete="CASCADE"),
-        primary_key=True,
-        autoincrement=False,
-    )
-    checked_at: Mapped[datetime] = mapped_column(_DT6, nullable=False)
-    status: Mapped[str] = mapped_column(String(32), nullable=False)
-    errors: Mapped[str] = mapped_column(_LONGTEXT, nullable=False)
-    warnings: Mapped[str] = mapped_column(_LONGTEXT, nullable=False)
