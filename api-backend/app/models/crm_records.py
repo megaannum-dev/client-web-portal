@@ -15,7 +15,7 @@ from app.models.allocation_report import _BIGINT_PK, _DT6, _LONGTEXT
 
 class CrmIbDifference(Base):
     __tablename__ = "crm_ib_differences"
-    __table_args__ = (Index("by_trade_date", "trade_date"),)
+    __table_args__ = (Index("ix_crm_ib_differences_trade_date", "trade_date"),)
 
     id: Mapped[int] = mapped_column(_BIGINT_PK, primary_key=True, autoincrement=True)
     created_at: Mapped[datetime] = mapped_column(

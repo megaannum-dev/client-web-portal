@@ -23,7 +23,7 @@ _DT6 = DateTime().with_variant(mysql.DATETIME(fsp=6), "mysql")
 class CrmAllocationSnapshot(Base):
     __tablename__ = "crm_allocation_snapshots"
     __table_args__ = (
-        Index("by_trade_date", "trade_date"),
+        Index("ix_crm_allocation_snapshots_trade_date", "trade_date"),
         UniqueConstraint("sequence", name="one_per_sequence"),
     )
 

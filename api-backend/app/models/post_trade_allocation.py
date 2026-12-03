@@ -36,7 +36,7 @@ _DT6 = DateTime().with_variant(mysql.DATETIME(fsp=6), "mysql")
 class CrmPostTradeAllocation(Base):
     __tablename__ = "crm_post_trade_allocations"
     __table_args__ = (
-        Index("by_trade_date", "trade_date"),
+        Index("ix_crm_post_trade_allocations_trade_date", "trade_date"),
         UniqueConstraint("trade_date", "version", name="one_per_version"),
     )
 
