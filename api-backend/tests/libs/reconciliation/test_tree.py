@@ -91,6 +91,37 @@ def test_a_fill_follows_its_parent_order_not_its_own_trade_date() -> None:
     assert len(trades[0].orders[0].executions) == 1
 
 
+def test_an_anchored_fill_files_its_order_under_the_anchor_trade() -> None:
+    """A paired PC fill follows its IB counterpart's trade, and its order follows it."""
+    anchor = ("U17935787", "SPY260828C00774000", date(2026, 8, 11), "BUY")
+    rows = [
+        _row("IB", group_ref="i1"),
+        _row("PC", group_ref="p1", symbol="QQQ260828C00719000", descrpt="QQQ 28AUG26 719 C"),
+        _row(
+            "PC",
+            "execution",
+            group_ref="p1",
+            symbol="QQQ260828C00719000",
+            descrpt="QQQ 28AUG26 719 C",
+            anchor=anchor,
+        ),
+    ]
+
+    [trade] = build_trades(rows)
+
+    assert trade.symbol == "SPY260828C00774000"
+    assert sorted(o.system for o in trade.orders) == ["IB", "PC"]
+    pc = next(o for o in trade.orders if o.system == "PC")
+    assert pc.trade_ref == trade.ref and pc.executions[0].trade_ref == trade.ref
+
+
+def test_an_unanchored_fill_still_follows_its_own_order() -> None:
+    rows = [_row("PC", group_ref="p1", symbol="QQQ260828C00719000"), _row("IB", group_ref="i1")]
+    rows.append(_row("PC", "execution", group_ref="p1", symbol="QQQ260828C00719000"))
+
+    assert len(build_trades(rows)) == 2
+
+
 # --- trade grouping -----------------------------------------------------------
 
 

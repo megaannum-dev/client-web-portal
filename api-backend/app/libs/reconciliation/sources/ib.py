@@ -92,6 +92,13 @@ def _row(
         settlement_amt=_dec(rec.get("netCash")),
         # IB has no lifecycle column: a row existing implies it executed.
         status="Filled",
+        # tradeID, not execID: execID is empty on every BookTrade row.
+        fill_key=(
+            f"{rec.get('accountId')}|{rec['tradeID']}"
+            if grain == "execution" and rec.get("tradeID")
+            else None
+        ),
+        fee_currency=_opt(rec.get("ibCommissionCurrency")) or _opt(rec.get("commissionCurrency")),
     )
 
 

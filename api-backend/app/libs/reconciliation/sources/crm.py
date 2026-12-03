@@ -69,6 +69,10 @@ def _row(
         settlement_amt=rec.netCash,
         # IB has no lifecycle column: a row existing implies it executed.
         status="Filled",
+        # tradeID, not execID: execID is NULL on every BookTrade row.
+        fill_key=f"{rec.accountId}|{rec.tradeID}" if grain == "execution" and rec.tradeID else None,
+        # the Flex `ibCommissionCurrency` attribute, stored as `commissionCurrency`
+        fee_currency=rec.commissionCurrency,
     )
 
 

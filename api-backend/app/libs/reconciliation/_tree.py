@@ -115,8 +115,14 @@ def build_trades(rows: list[UnifiedExecutionRow]) -> list[TradeNode]:
     # fill's trade_date_et can differ from its order's derived (last-event) date,
     # and a fill must follow its order rather than open a second trade.
     fills: dict[tuple[str, str], list[UnifiedExecutionRow]] = {}
+    # A paired fill is filed under its IB counterpart's trade (`anchor`, set by
+    # `_reconcile.pair_fills`); its order follows its fills. If an order's fills
+    # anchor to different trades the first wins and the mismatch shows as breaks.
+    anchors: dict[tuple[str, str], _Key] = {}
     for r in exec_rows:
         fills.setdefault((r.system, r.group_ref), []).append(r)
+        if r.anchor is not None:
+            anchors.setdefault((r.system, r.group_ref), r.anchor)
 
     orders: list[OrderNode] = []
     for r in order_rows:
@@ -139,6 +145,9 @@ def build_trades(rows: list[UnifiedExecutionRow]) -> list[TradeNode]:
             ).model_copy(
                 update={
                     "txn_type": "order",
+                    "fill_key": None,
+                    "link": None,
+                    "anchor": None,
                     "qty": _sum(f.qty for f in orphans),
                     "price": wap((f.price, f.qty) for f in orphans),
                     "trade_amt": _sum(f.trade_amt for f in orphans),
@@ -150,7 +159,7 @@ def build_trades(rows: list[UnifiedExecutionRow]) -> list[TradeNode]:
 
     by_trade: dict[_Key, list[OrderNode]] = {}
     for o in orders:
-        tkey = _trade_key(o)
+        tkey = anchors.get((o.system, o.group_ref)) or _trade_key(o)
         o.ref = order_ref(o.system, o.group_ref)
         o.trade_ref = trade_ref(tkey)
         children = [
