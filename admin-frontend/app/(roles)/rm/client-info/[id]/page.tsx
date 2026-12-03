@@ -183,11 +183,7 @@ export default function ClientDetailPage() {
   // header chip instead of the mock overlay -- a client with a live subscription
   // and fully-verified KYC must not still read "In Review".
   const since = onboarding ? new Date(onboarding.created_at).getFullYear() : "—";
-  const totalCashValue = data.cashDeposit;
-  const totalPortfolioValue =
-    data.cashDeposit != null && data.amountInTrade != null
-      ? data.cashDeposit + data.amountInTrade
-      : null;
+  const { initialCapital, netAmountValue } = data;
 
   return (
     <div className="mx-auto">
@@ -253,8 +249,8 @@ export default function ClientDetailPage() {
         <div className="mb-[18px] rounded-md bg-surface-low px-[18px] py-4">
           <div className="mb-3.5 text-[11px] font-bold uppercase tracking-[0.05em] text-secondary">Account Balance</div>
           <div className="grid grid-cols-2 gap-7">
-            <BalanceItem label="Total Portfolio Value" value={totalPortfolioValue != null ? fmtMoneyShort(totalPortfolioValue) : "—"} censored={censored} />
-            <BalanceItem label="Total Cash Value" value={totalCashValue != null ? fmtMoneyShort(totalCashValue) : "—"} censored={censored} />
+            <BalanceItem label="Capitals (USD)" value={initialCapital != null ? fmtMoneyShort(initialCapital) : "—"} censored={censored} />
+            <BalanceItem label="Net Amount Value" value={netAmountValue != null ? fmtMoneyShort(netAmountValue) : "—"} censored={censored} />
           </div>
         </div>
 
