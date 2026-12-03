@@ -4,6 +4,7 @@ crm_allocation_snapshots is written by the CRM; pc_allocation_status is
 written by PC (INSERT-only login) and only read here.
 """
 from datetime import date, datetime
+from enum import Enum
 
 from sqlalchemy import BigInteger, CHAR, Date, DateTime, Index, Integer, String, Text, UniqueConstraint, func
 from sqlalchemy.dialects import mysql
@@ -50,3 +51,35 @@ class PcAllocationStatus(Base):
     status: Mapped[str] = mapped_column(String(32), nullable=False)
     errors: Mapped[str] = mapped_column(_LONGTEXT, nullable=False)
     warnings: Mapped[str] = mapped_column(_LONGTEXT, nullable=False)
+
+
+class ApprovalKind(str, Enum):
+    """Event kinds in contract v1.2. Unknown values are still stored as raw strings."""
+
+    approved = "approved"
+    signed_first = "signed_first"
+    carried = "carried"
+    risk_reduced = "risk_reduced"
+    waiting = "waiting"
+    expired = "expired"
+
+
+class PcAllocationApproval(Base):
+    """One event in a trade date's plan. Read-only for the CRM; PC inserts.
+
+    kind is a plain string (not SQLAlchemy Enum, no CHECK): PC owns the table.
+    Values per contract v1.2 are listed in ApprovalKind; unknown ones still store.
+    """
+
+    __tablename__ = "pc_allocation_approvals"
+    __table_args__ = (UniqueConstraint("trade_date", "at", "kind", "who", name="one_event"),)
+
+    # The kit DDL has no PK (only the unique key); mapped as primary_key in the ORM only.
+    trade_date: Mapped[date] = mapped_column(Date, primary_key=True)
+    at: Mapped[datetime] = mapped_column(_DT6, primary_key=True)
+    kind: Mapped[str] = mapped_column(String(16), primary_key=True)
+    plan_digest: Mapped[str] = mapped_column(CHAR(64), nullable=False)
+    snapshot_id: Mapped[int | None] = mapped_column(_BIGINT_PK, nullable=True, autoincrement=False)
+    who: Mapped[str] = mapped_column(String(255), primary_key=True)
+    role: Mapped[str] = mapped_column(String(64), nullable=False)
+    note: Mapped[str] = mapped_column(String(500), nullable=False)

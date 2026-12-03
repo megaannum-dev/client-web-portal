@@ -33,7 +33,9 @@ from app.models.post_trade_allocation import (  # noqa: F401
     CrmPostTradeAllocation,
 )
 from app.models.allocation_report import (  # noqa: F401
+    ApprovalKind,
     CrmAllocationSnapshot,
+    PcAllocationApproval,
     PcAllocationStatus,
 )
 from app.models.crm_records import (  # noqa: F401
