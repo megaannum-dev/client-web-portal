@@ -13,11 +13,10 @@ export interface PositionDTO {
 }
 
 export interface PortfolioDTO {
-  cash_deposit: number;
-  amount_in_trade: number;
-  previous_amount_in_trade: number;
-  total_value: number;
-  change_amount: number;
+  initial_capital: number | null;
+  net_amount_value: number | null;
+  previous_net_amount_value: number | null;
+  change_amount: number | null;
   change_pct: number | null;
   updated_at: string | null;
   positions: PositionDTO[];

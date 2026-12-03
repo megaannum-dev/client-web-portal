@@ -255,19 +255,19 @@ export default function OverviewPage() {
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <StatCard
-                label={t("overview.total_portfolio_value")}
-                value={portfolio ? mask(`$${portfolio.total_value.toFixed(2)}`) : "—"}
+                label={t("overview.net_amount_value")}
+                value={portfolio?.net_amount_value != null ? mask(`$${portfolio.net_amount_value.toFixed(2)}`) : "—"}
+                sub={
+                  changePct !== null ? (
+                    <span className="text-body-sm text-secondary">
+                      {`${changePct >= 0 ? "+" : ""}${(changePct * 100).toFixed(2)}% ${t("common.vs_last_month")}`}
+                    </span>
+                  ) : undefined
+                }
               />
               <StatCard
-                label={t("overview.amount_in_trade", { defaultValue: "Amount in Trade" })}
-                value={portfolio ? mask(`$${portfolio.amount_in_trade.toFixed(2)}`) : "—"}
-                sub={
-                  <span className="text-body-sm text-secondary">
-                    {changePct !== null
-                      ? `${changePct >= 0 ? "+" : ""}${(changePct * 100).toFixed(2)}% ${t("common.vs_last_month")}`
-                      : "—"}
-                  </span>
-                }
+                label={t("overview.initial_capital")}
+                value={portfolio?.initial_capital != null ? mask(`$${portfolio.initial_capital.toFixed(2)}`) : "—"}
               />
             </div>
           </div>

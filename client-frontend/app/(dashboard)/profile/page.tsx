@@ -410,8 +410,8 @@ export default function ProfilePage() {
 
   // ── Account balance ────────────────────────────────────────────────────────
   const { data: portfolio } = usePortfolio();
-  const totalValueLabel = portfolio ? moneyFmt(portfolio.total_value) : "—";
-  const cashBalanceLabel = portfolio ? moneyFmt(portfolio.cash_deposit) : "—";
+  const initialCapitalLabel = portfolio?.initial_capital != null ? moneyFmt(portfolio.initial_capital) : "—";
+  const netAmountValueLabel = portfolio?.net_amount_value != null ? moneyFmt(portfolio.net_amount_value) : "—";
 
   // ── Profile info edit state ────────────────────────────────────────────────
   const { data: profile, save } = useProfile();
@@ -564,8 +564,8 @@ export default function ProfilePage() {
         action={<EyeToggle censored={censored} onToggle={() => setCensored((v) => !v)} />}
       >
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-8">
-          <BalanceItem label={t("profile.total_portfolio_value")} value={totalValueLabel}  censored={censored} />
-          <BalanceItem label={t("profile.total_cash_value")}      value={cashBalanceLabel} censored={censored} />
+          <BalanceItem label={t("profile.initial_capital")}   value={initialCapitalLabel} censored={censored} />
+          <BalanceItem label={t("profile.net_amount_value")} value={netAmountValueLabel} censored={censored} />
         </div>
       </SectionCard>
 

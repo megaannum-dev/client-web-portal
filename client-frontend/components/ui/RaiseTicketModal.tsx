@@ -50,7 +50,7 @@ function AllotmentForm({ onClose, onConfirm }: {
   const [selectedModel, setSelectedModel] = useState<RecommendedModelDTO | null>(null);
   const [multiplier,    setMultiplier]    = useState("1");
   const cashOption = t("ticket.cash_balance", {
-    amount: portfolio ? currencyFmt(portfolio.cash_deposit) : "—",
+    amount: portfolio?.net_amount_value != null ? currencyFmt(portfolio.net_amount_value) : "—",
   });
   const [fundingSource, setFundingSource] = useState(cashOption);
   const [subject,       setSubject]       = useState("");
