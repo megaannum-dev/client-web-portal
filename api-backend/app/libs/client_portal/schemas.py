@@ -62,20 +62,21 @@ class PositionDTO(BaseModel):
 
 
 class PortfolioDTO(BaseModel):
-    cash_deposit: float  # client_portfolios dropped in 0055; served from mock_money until the purge plan
-    amount_in_trade: float
-    previous_amount_in_trade: float
-    total_value: float  # cash_deposit + amount_in_trade
-    change_amount: float  # amount_in_trade - previous_amount_in_trade
-    change_pct: float | None  # None when previous == 0
-    updated_at: datetime | None
+    # Money fields come from the latest daily allocation snapshot, this client's accounts only;
+    # all None when there is no snapshot or the client has no accounts in it.
+    initial_capital: float | None  # sum capital_usd
+    net_amount_value: float | None  # sum account_value_usd
+    previous_net_amount_value: float | None  # same sum, snapshot one calendar month earlier
+    change_amount: float | None  # net_amount_value - previous_net_amount_value
+    change_pct: float | None  # None when previous is missing or 0
+    updated_at: datetime | None  # the latest snapshot's as_of
     positions: list[PositionDTO]  # one per client_subscriptions row, name-sorted
 
 
 class HistoryPointDTO(BaseModel):
     month: str  # "YYYY-MM" -- one point per CALENDAR MONTH, not per run
-    total: float  # cumulative amount_in_trade at month end
-    per_model: dict[str, float]  # model_name -> cumulative allocated at month end
+    total: float  # client's net amount value (sum account_value_usd) in the last snapshot at month end
+    per_model: dict[str, float]  # model_name -> the client's own account value in that model; months with no snapshot are omitted
 
 
 # ---------- Models (BE-5) ----------

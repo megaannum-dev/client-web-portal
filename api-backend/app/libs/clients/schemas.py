@@ -50,8 +50,8 @@ class ClientListItemOut(BaseModel):
     client_ref: str | None = None  # client_profiles.client_ref, read-only contract id ("C-XXXXXXXX")
     subscriptions: list[SubscriptionOut] = []  # only populated on the single-client route
 
-    cash_deposit: Decimal | None = None
-    amount_in_trade: Decimal | None = None
+    initial_capital: Decimal | None = None  # latest allocation snapshot, sum capital_usd
+    net_amount_value: Decimal | None = None  # latest allocation snapshot, sum account_value_usd
 
 
 class ClientListOut(BaseModel):

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import uuid
+from decimal import Decimal
 
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
@@ -9,6 +10,7 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings
 from app.core.security import set_portal_claims
 from app.libs import client_ib_accounts
+from app.libs.allocation_report.client_money import client_accounts, latest_doc, sums
 from app.libs.clients.repository import ClientRepository, ClientRow
 from app.libs.clients.schemas import (
     ClientIbAccountOut,
@@ -18,7 +20,6 @@ from app.libs.clients.schemas import (
     SubscriptionOut,
 )
 from app.libs.identity.service import FirebaseIdentityService
-from app.libs.mock_money import MOCK_AMOUNT_IN_TRADE, MOCK_CASH_DEPOSIT
 from app.libs.users.repository import AdminProfileRepository, UserRepository
 from app.models.pm import Model
 from app.models.users import AdminRole, Portal, User
@@ -111,9 +112,13 @@ class ClientService:
         dto.subscriptions = [
             SubscriptionOut(model=s.model, status=s.status, accounts=s.accounts) for s in subs
         ]
-        # ponytail: mock money until real sources exist (see app/libs/mock_money.py)
-        dto.cash_deposit = MOCK_CASH_DEPOSIT
-        dto.amount_in_trade = MOCK_AMOUNT_IN_TRADE
+        doc = latest_doc(self.repo.db)
+        if doc is not None:
+            accounts = client_accounts(self.repo.db, client_id)
+            if accounts & {a["ib_account"] for a in doc["accounts"]}:
+                capital, value, _ = sums(doc, accounts)
+                dto.initial_capital = Decimal(str(capital))
+                dto.net_amount_value = Decimal(str(value))
         return dto
 
     def update_profile(

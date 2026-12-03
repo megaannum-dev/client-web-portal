@@ -1,6 +1,7 @@
 # api-backend/app/libs/client_portal/service.py
 from __future__ import annotations
 
+import calendar
 import os
 import re
 import uuid
@@ -31,13 +32,7 @@ from app.libs.client_portal.schemas import (
     TicketKind,
     TicketStatus,
 )
-from app.libs.mock_money import (
-    MOCK_AMOUNT_IN_TRADE,
-    MOCK_CASH_DEPOSIT,
-    MOCK_PREVIOUS_AMOUNT_IN_TRADE,
-    MOCK_UPDATED_AT,
-    mock_history_total,
-)
+from app.libs.allocation_report.client_money import client_accounts, latest_doc, sums
 from app.libs.onboarding.compliance_doc_config import REQUIRED_DOCS, get_doc_spec
 from app.libs.onboarding.repository import OnboardingRepository
 from app.libs.onboarding.schemas import DocumentDTO
@@ -113,6 +108,12 @@ def _month_range(end: str, count: int) -> list[str]:
     return list(reversed(months))
 
 
+def _month_before(d: date) -> date:
+    """Same day one calendar month earlier, clamped to that month's length."""
+    y, m = (d.year, d.month - 1) if d.month > 1 else (d.year - 1, 12)
+    return date(y, m, min(d.day, calendar.monthrange(y, m)[1]))
+
+
 class ClientPortalService:
     def __init__(self, db: Session) -> None:
         self.db = db
@@ -166,11 +167,20 @@ class ClientPortalService:
     def portfolio(self, user_id: uuid.UUID) -> PortfolioDTO:
         self._require_profile(user_id)
 
-        cash_deposit = MOCK_CASH_DEPOSIT
-        amount_in_trade = MOCK_AMOUNT_IN_TRADE
-        previous = MOCK_PREVIOUS_AMOUNT_IN_TRADE
-        change_amount = amount_in_trade - previous
-        change_pct = float(change_amount / previous) if previous != 0 else None
+        # Money comes from the latest daily allocation snapshot, this client's accounts only.
+        accounts = client_accounts(self.db, user_id)
+        initial_capital = net_value = previous = change_amount = change_pct = updated_at = None
+        doc = latest_doc(self.db)
+        if doc is not None and accounts & {a["ib_account"] for a in doc["accounts"]}:
+            initial_capital, net_value, _ = sums(doc, accounts)
+            updated_at = datetime.fromisoformat(doc["as_of"])
+            prev_doc = latest_doc(
+                self.db, _month_before(date.fromisoformat(doc["trade_date"]))
+            )
+            if prev_doc is not None:
+                previous = sums(prev_doc, accounts)[1]
+                change_amount = net_value - previous
+                change_pct = change_amount / previous if previous else None
 
         positions = [
             PositionDTO(
@@ -188,26 +198,36 @@ class ClientPortalService:
             for sub, model, client_ib in self.repo.positions_for_client(user_id)
         ]
         return PortfolioDTO(
-            cash_deposit=float(cash_deposit),
-            amount_in_trade=float(amount_in_trade),
-            previous_amount_in_trade=float(previous),
-            total_value=float(cash_deposit + amount_in_trade),
-            change_amount=float(change_amount),
+            initial_capital=initial_capital,
+            net_amount_value=net_value,
+            previous_net_amount_value=previous,
+            change_amount=change_amount,
             change_pct=change_pct,
-            updated_at=MOCK_UPDATED_AT,
+            updated_at=updated_at,
             positions=positions,
         )
 
     def portfolio_history(self, user_id: uuid.UUID, months: int) -> list[HistoryPointDTO]:
         window = _month_range(_month_key(datetime.utcnow().date()), months)
-        return [
-            HistoryPointDTO(
-                month=f"{mo[:4]}-{mo[4:]}",
-                total=float(mock_history_total(i, len(window))),
-                per_model={},
+        accounts = client_accounts(self.db, user_id)
+        names = dict(self.db.query(Model.code, Model.name).filter(Model.code.isnot(None)).all())
+        points = []
+        for mo in window:
+            y, m = int(mo[:4]), int(mo[4:])
+            doc = latest_doc(self.db, date(y, m, calendar.monthrange(y, m)[1]))
+            if doc is None:  # no snapshot yet at this month end (or before the first one)
+                continue
+            _, total, by_code = sums(doc, accounts)
+            if not by_code:  # none of this client's accounts in that snapshot, same as portfolio()'s None
+                continue
+            points.append(
+                HistoryPointDTO(
+                    month=f"{mo[:4]}-{mo[4:]}",
+                    total=total,
+                    per_model={names.get(c, c): v for c, v in by_code.items()},
+                )
             )
-            for i, mo in enumerate(window)
-        ]
+        return points
 
     # ---------- Models (BE-5) ----------
     def recommended_models(

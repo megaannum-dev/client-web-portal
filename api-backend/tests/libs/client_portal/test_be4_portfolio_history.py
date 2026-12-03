@@ -1,50 +1,81 @@
-# Portfolio history GET: points are a deterministic MOCK ramp
-# (app.libs.mock_money.mock_history_total) over the real month window;
-# per_model is always {}; the route's months bounds are unchanged.
+# Portfolio history GET: one point per calendar month that has an allocation snapshot at
+# or before its month end; total/per_model are the client's own accounts only, with
+# per_model keyed by model NAME. Months with no snapshot are omitted.
 #
 # Run: .venv/Scripts/python.exe -m pytest -q tests/libs/client_portal/test_be4_portfolio_history.py
 
 from __future__ import annotations
 
+from datetime import datetime
+
 import pytest
 from app.libs.client_portal.router import router as client_portal_router
 from app.libs.client_portal.schemas import HistoryPointDTO
-from app.libs.client_portal.service import ClientPortalService
-from app.libs.mock_money import MOCK_AMOUNT_IN_TRADE, mock_history_total
+from app.libs.client_portal.service import ClientPortalService, _month_before
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.core.database import get_db
 from app.libs.auth.deps import get_current_client_user
-from tests.libs.client_portal.conftest import make_client
+from tests.libs.client_portal.conftest import (
+    acct,
+    make_client,
+    make_ib_account,
+    make_model,
+    make_snapshot,
+)
 
 
 @pytest.mark.parametrize("months", [1, 6, 24])
-def test_history_returns_exactly_months_points(session, months):
+def test_history_is_empty_with_no_snapshot(session, months):
     client_user = make_client(session, name="Cathy Client")
-    points = ClientPortalService(session).portfolio_history(client_user.id, months)
-    assert len(points) == months
+    assert ClientPortalService(session).portfolio_history(client_user.id, months) == []
+
+
+def test_history_is_per_month_per_client_keyed_by_model_name(session):
+    today = datetime.utcnow().date()
+    this_month = today.replace(day=1)
+    last_month = _month_before(this_month)
+    cathy = make_client(session, name="Cathy Client")
+    dave = make_client(session, name="Dave Client")
+    alpha = make_model(session, name="Alpha Model", code="ALP")
+    zeta = make_model(session, name="Zeta Model", code="ZET")
+    make_ib_account(session, cathy, alpha, "IB-C1")
+    make_ib_account(session, cathy, zeta, "IB-C2")
+    make_ib_account(session, dave, alpha, "IB-D1")
+    make_snapshot(
+        session,
+        last_month,
+        [acct("IB-C1", "ALP", 100, 100), acct("IB-C2", "ZET", 50, 50), acct("IB-D1", "ALP", 999, 999)],
+    )
+    make_snapshot(
+        session,
+        this_month,
+        [acct("IB-C1", "ALP", 100, 150), acct("IB-C2", "ZET", 50, 60), acct("IB-D1", "ALP", 999, 5000)],
+    )
+
+    # 3-month window: the month before last_month precedes the first snapshot -> omitted
+    points = ClientPortalService(session).portfolio_history(cathy.id, 3)
+
     assert all(isinstance(p, HistoryPointDTO) for p in points)
+    assert [p.month for p in points] == [last_month.strftime("%Y-%m"), this_month.strftime("%Y-%m")]
+    assert points[0].total == 150.0  # Dave's account excluded
+    assert points[0].per_model == {"Alpha Model": 100.0, "Zeta Model": 50.0}
+    assert points[1].total == 210.0
+    assert points[1].per_model == {"Alpha Model": 150.0, "Zeta Model": 60.0}
 
 
-def test_history_is_a_deterministic_ramp_with_empty_per_model(session):
-    client_user = make_client(session, name="Cathy Client")
-    svc = ClientPortalService(session)
-    points = svc.portfolio_history(client_user.id, 6)
+def test_history_carries_the_last_snapshot_into_months_without_a_new_one(session):
+    today = datetime.utcnow().date()
+    last_month = _month_before(today.replace(day=1))
+    cathy = make_client(session, name="Cathy Client")
+    model = make_model(session, name="Alpha Model", code="ALP")
+    make_ib_account(session, cathy, model, "IB-C1")
+    make_snapshot(session, last_month, [acct("IB-C1", "ALP", 100, 120)])
 
-    assert [p.total for p in points] == [float(mock_history_total(i, 6)) for i in range(6)]
-    assert points[0].total == 0.0
-    assert points[-1].total == float(MOCK_AMOUNT_IN_TRADE)
-    assert all(p.per_model == {} for p in points)
-    assert points == svc.portfolio_history(client_user.id, 6)  # repeatable
-    months = [p.month for p in points]
-    assert months == sorted(months)  # oldest first
+    points = ClientPortalService(session).portfolio_history(cathy.id, 2)
 
-
-def test_single_point_window_does_not_divide_by_zero(session):
-    client_user = make_client(session, name="Cathy Client")
-    (point,) = ClientPortalService(session).portfolio_history(client_user.id, 1)
-    assert point.total == float(MOCK_AMOUNT_IN_TRADE)
+    assert [p.total for p in points] == [120.0, 120.0]
 
 
 # --- months out of [1, 24] 422s at the route's own bound check ---------------------
@@ -87,7 +118,7 @@ def test_portfolio_history_out_of_bounds_months_returns_422(client, months):
 def test_portfolio_history_in_bounds_months_returns_200(client):
     resp = client.get("/api/client/portfolio/history?months=6")
     assert resp.status_code == 200, resp.text
-    assert len(resp.json()) == 6
+    assert resp.json() == []  # no snapshot seeded -> no points
 
 
 if __name__ == "__main__":
