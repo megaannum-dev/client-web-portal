@@ -24,7 +24,9 @@ from app.models.pm import (  # noqa: F401
     AllocationPeriodModel,
 )
 from app.models.pc_data import (  # noqa: F401
+    LinkClass,
     PcEngineRun,
+    PcIbLink,
     PcOrder,
     PcOrderEvent,
     PcTrade,
