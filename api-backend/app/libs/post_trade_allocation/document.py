@@ -13,6 +13,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Any
 
+from app.core.signing import sign
 from app.libs.post_trade_allocation import contract
 from app.libs.reconciliation.sources._transform import parse_day, parse_flex_ts
 
@@ -180,16 +181,13 @@ def build(rows: Iterable[dict], *, trade_date: date, fa_master: str, previous: d
         "source.ib_report_date": day,
         "version": previous["version"] + 1 if previous else 1,
         "supersedes": previous["report_id"] if previous else None,
-        # Provisional until signed: no CRM key => complete=false. The signing branch flips this to
-        # True when it signs, and re-issues provisional dates as a new version (content_key differs).
-        "complete": False,
+        "complete": True,                           # signed = final
         "fill_count": len(fills),
         "fills": fills,
     }
     top = {**schema, "properties": {k: v for k, v in schema["properties"].items() if k != "integrity"}}
     doc = shape(top, values.get)
-    doc["integrity"] = {"body_sha256": contract.body_sha256(doc)}      # unsigned; signing is a later branch
-    return doc
+    return sign(doc)                                # raises SigningUnavailable without a CRM key
 
 
 _VOLATILE = ("report_id", "as_of", "version", "supersedes", "integrity")

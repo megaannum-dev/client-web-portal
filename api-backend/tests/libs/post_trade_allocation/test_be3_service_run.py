@@ -12,6 +12,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from app.core import signing
+from app.core.config import get_settings
 from app.libs.post_trade_allocation import service as service_module
 from app.libs.post_trade_allocation.contract import Issue
 from app.libs.post_trade_allocation.service import PostTradeAllocationService
@@ -19,6 +21,21 @@ from app.models.post_trade_allocation import CrmPostTradeAllocation
 from tests.libs.post_trade_allocation.conftest import make_fill, use_archive
 
 WED = date(2026, 6, 3)
+
+
+def _reset() -> None:
+    get_settings.cache_clear()
+    signing._active_key.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def signing_key(tmp_path, monkeypatch):
+    monkeypatch.setenv("STORAGE_ROOT", str(tmp_path))
+    monkeypatch.setenv("CRM_SIGNING_KEY_ID", "test-key")
+    _reset()
+    signing.ensure_key("test-key")
+    yield
+    _reset()
 
 
 @pytest.fixture
@@ -55,6 +72,23 @@ def test_first_run_writes_v1_and_logs_the_check(session, service, caplog):
     assert doc["supersedes"] is None
     assert doc["fill_count"] == 1
     assert any("check=" in r.getMessage() for r in caplog.records)
+
+
+def test_first_run_document_is_signed_and_complete(session, service):
+    use_archive(records={"20260603": [make_fill()]})
+    service.run()
+
+    doc = json.loads(_docs(session)[0].document)
+    assert doc["complete"] is True
+    assert doc["integrity"]["key_id"] == "test-key" and doc["integrity"]["signature"]
+
+
+def test_no_signing_key_writes_nothing(session, service, monkeypatch):
+    use_archive(records={"20260603": [make_fill()]})
+    monkeypatch.setattr(service_module, "signing_available", lambda: False)
+
+    assert service.run() == []
+    assert _docs(session) == []
 
 
 def test_rerun_on_the_same_statement_writes_nothing_new(session, service):

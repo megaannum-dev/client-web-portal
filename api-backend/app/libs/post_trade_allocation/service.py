@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.core.flex_query import FlexUnavailable, StoredFetcher
 from app.core.ib_ingest import archived_days
+from app.core.signing import SigningUnavailable, signing_available
 from app.libs.client_ib_accounts import owner_by_account
 from app.libs.post_trade_allocation import document
 from app.libs.post_trade_allocation.contract import (
@@ -67,6 +68,9 @@ class PostTradeAllocationService:
             )
         fa_master, sub_accounts = next(iter(settings.ib_accounts.items()))
         accounts = set(sub_accounts)
+        if not signing_available():
+            logger.warning("PTA: no signing key; nothing written, will retry next run")
+            return []
 
         anchor = self._resolve_anchor()
         if anchor is None:
@@ -76,7 +80,11 @@ class PostTradeAllocationService:
 
         out: list[tuple[date, int]] = []
         for day in self._pending_dates(anchor):
-            written = self._run_one_date(day, fa_master, accounts)
+            try:
+                written = self._run_one_date(day, fa_master, accounts)
+            except SigningUnavailable:
+                logger.warning("PTA: signing key went away; stopping, will retry next run")
+                break
             if written is not None:
                 out.append((day, written))
         return out
@@ -133,6 +141,9 @@ class PostTradeAllocationService:
                 version = self._generate(day, rows, fa_master, accounts)
             self.db.commit()
             return version
+        except SigningUnavailable:
+            self.db.rollback()
+            raise
         except Exception:
             self.db.rollback()
             logger.exception("PTA: document generation failed for %s", day)
@@ -149,7 +160,7 @@ class PostTradeAllocationService:
         # The checker only alerts (log line); it never blocks the insert and stores nothing.
         try:
             ctx = Context(fa_master, accounts, US_HOLIDAYS, today=datetime.now(_NY).date(), previous=previous)
-            errors, warnings = check_issues(doc, ctx, signed=False)
+            errors, warnings = check_issues(doc, ctx, signed=True)
             status = status_of(errors, warnings)
             warn_counts = Counter(w.code for w in warnings)
             logger.log(

@@ -65,7 +65,7 @@ async def lifespan(_: FastAPI):  # type: ignore[type-arg]
             "CRM signing key %s %s, fingerprint %s", key_id, "generated" if created else "ready", fp
         )
     except (SigningUnavailable, ValueError, OSError) as exc:
-        # ponytail: warn, don't fail closed — unsigned documents fall back to provisional
+        # ponytail: warn, don't fail closed — without a key the PTA run writes nothing and retries next run
         logger.error("CRM signing key %s unavailable: %s", key_id, exc)
     try:
         status = portfolio_api_health()
