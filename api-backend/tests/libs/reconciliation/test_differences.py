@@ -22,7 +22,7 @@ def pc(**kw):
     r = {
         "source_event_id": "s1", "ib_account": "U1111111", "side": "BUY", "quantity": D(10),
         "price": D("5.5"), "fee_usd": D("1.0"), "ib_exec_id": "E1", "ib_trade_id": "T1",
-        "ib_order_id": 7, "instrument": INST,
+        "ib_order_id": 7, "instrument": INST, "link_class": "pc",
     }
     r.update(kw)
     return r
@@ -53,6 +53,16 @@ def test_missing_at_ib():
     (d,) = run([], [pc()])
     assert d["kind"] == "missing_at_ib" and d["ib_has"] is None and d["pc_has"] == {"quantity": 10}
     assert d["instrument"] == INST
+
+
+def test_pc_only_link_is_missing_at_ib_not_paired():
+    out = run([], [pc(link_class="pc_only", ib_exec_id=None, ib_trade_id=None)])
+    assert kinds(out) == ["missing_at_ib"]
+
+
+def test_no_link_never_pairs_even_with_matching_ib_ids():
+    out = run([fill()], [pc(link_class=None)])
+    assert sorted(kinds(out)) == ["missing_at_ib", "missing_in_pc"]
 
 
 def test_missing_at_ib_without_instrument_is_other():

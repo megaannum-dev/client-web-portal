@@ -14,7 +14,7 @@ from app.core.config import get_settings
 from app.core.crm_contract import US_HOLIDAYS
 from app.libs.reconciliation import report
 from app.models.crm_records import CrmIbDifference
-from app.models.pc_data import PcTrade
+from app.models.pc_data import PcIbLink, PcTrade
 from app.models.post_trade_allocation import CrmPostTradeAllocation
 
 FA, ACCT = "F9990000", "U9990001"
@@ -65,7 +65,12 @@ def _booking(session, version, *fills):
 def _pc(session, exec_id="e1", qty=100, event="ev1"):
     session.add(PcTrade(source_event_id=event, account_id=ACCT, trade_date_et=DAY, side="BUY",
                         fill_quantity_abs=Decimal(qty), fill_quantity_signed=Decimal(qty), fill_price=Decimal("10"),
-                        fee_usd=Decimal("1"), strategy_tag=repr({"IBExecID": exec_id, "IBTradeID": f"t-{exec_id}"})))
+                        fee_usd=Decimal("1")))
+    now = datetime(2026, 12, 3)
+    session.add(PcIbLink(link_id=event.ljust(64, "0"), link_rule="pc-ib-v1", scope_key="s", trade_date_et=DAY,
+                         account_id=ACCT, link_class="pc", source_event_id=event, ib_trade_id=f"t-{exec_id}",
+                         ib_exec_id=exec_id, symbol="XYZ", quantity_signed=Decimal(qty), price=Decimal("10"),
+                         load_batch_id="b" * 32, source_snapshot_utc=now, loaded_at_utc=now))
     session.commit()
 
 

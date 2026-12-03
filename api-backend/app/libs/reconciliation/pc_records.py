@@ -10,7 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models.crm_records import PcOrderSplit
-from app.models.pc_data import PcTrade
+from app.models.pc_data import PcIbLink, PcTrade
 
 # security_type -> (asset_category, uses underlying_symbol, carries expiry/strike/right)
 _SECURITY = {
@@ -67,9 +67,11 @@ def _instrument(row: PcTrade, tag: dict) -> dict | None:
     return {k: v for k, v in inst.items() if v is not None}
 
 
-def _fill(row: PcTrade) -> dict:
+def _fill(row: PcTrade, link: PcIbLink | None) -> dict:
+    # IB ids come only from pc_ib_links; strategy_tag is read for instrument fields only.
     tag = parse_tag(row.strategy_tag)
-    ids = (row.ib_brokerage_ids or "").strip()
+    order_id = (link.ib_order_id if link else None) or ""
+    order_id = order_id.strip()
     return {
         "source_event_id": row.source_event_id,
         "ib_account": row.account_id,
@@ -77,9 +79,10 @@ def _fill(row: PcTrade) -> dict:
         "quantity": abs(Decimal(str(row.fill_quantity_abs))) if row.fill_quantity_abs is not None else Decimal(0),
         "price": None if row.fill_price is None else Decimal(str(row.fill_price)),
         "fee_usd": None if row.fee_usd is None else Decimal(str(row.fee_usd)),
-        "ib_exec_id": _id(tag.get("IBExecID")),
-        "ib_trade_id": _id(tag.get("IBTradeID")),
-        "ib_order_id": int(ids) if ids.isascii() and ids.isdigit() else None,
+        "link_class": (link.link_class or None) if link else None,
+        "ib_exec_id": _id(link.ib_exec_id) if link else None,
+        "ib_trade_id": _id(link.ib_trade_id) if link else None,
+        "ib_order_id": int(order_id) if order_id.isascii() and order_id.isdigit() else None,
         "instrument": _instrument(row, tag),
     }
 
@@ -87,12 +90,13 @@ def _fill(row: PcTrade) -> dict:
 def pc_fills(db: Session, day: date, accounts: set[str]) -> list[dict]:
     if not accounts:
         return []
-    rows = db.scalars(
-        select(PcTrade)
+    rows = db.execute(
+        select(PcTrade, PcIbLink)
+        .outerjoin(PcIbLink, PcIbLink.source_event_id == PcTrade.source_event_id)
         .where(PcTrade.trade_date_et == day, PcTrade.account_id.in_(accounts))
         .order_by(PcTrade.source_event_id)
     )
-    return [_fill(r) for r in rows]
+    return [_fill(t, link) for t, link in rows]
 
 
 def order_splits(db: Session, day: date) -> list[dict]:

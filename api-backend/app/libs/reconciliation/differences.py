@@ -56,7 +56,10 @@ def diff(pta_doc: dict, pc_fills: list[dict], splits: list[dict]) -> list[dict]:
 
     for pc in pc_fills:
         acct = pc["ib_account"]
-        if pc.get("ib_exec_id"):
+        # Pair only through a pc_ib_links row of class "pc"; pc_only / no link never pairs.
+        if pc.get("link_class") != "pc":
+            i = None
+        elif pc.get("ib_exec_id"):
             i = by_exec.get((acct, pc["ib_exec_id"]))
         else:
             i = by_trade.get((acct, pc.get("ib_trade_id")))
