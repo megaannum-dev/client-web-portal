@@ -110,9 +110,16 @@ function CellValue({ node, col }: { node: ReconNode; col: ReconColumn }) {
     // `status` is the one break the red-text treatment cannot carry, because this
     // cell renders a chip. Recolour the chip instead -- a cancelled-but-traded
     // exception is precisely the case that has to be visible here.
-    const broken = node.breaks.includes("status");
+    const unlinked = node.breaks.includes("link");
+    const broken = unlinked || node.breaks.includes("status");
     return (
-      <span title={broken ? "status disagrees across systems" : undefined}>
+      <span
+        title={
+          unlinked
+            ? `Not linked to IB (pc_ib_links): ${node.link ?? "unlinked"}`
+            : broken ? "status disagrees across systems" : undefined
+        }
+      >
         <Chip dot={false} tone={broken ? "failed" : statusTone(node)}>{node.status}</Chip>
       </span>
     );
