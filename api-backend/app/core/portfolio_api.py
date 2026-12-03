@@ -1,5 +1,6 @@
 """IBKR portfolio balance API — the incoming replacement for the
-``client_portfolios_*`` tables (dropped in 0055; served from mock_money until the purge plan).
+``client_portfolios_*`` tables (dropped in 0055; client money now comes from the allocation snapshot, see
+``app/libs/allocation_report/client_money.py``).
 
 Thin HTTP client over http://<host>:8000: ``/health``, ``/portfolio/accounts``,
 ``/portfolio/balance``, ``/portfolio/balance/history``. Responses are returned
