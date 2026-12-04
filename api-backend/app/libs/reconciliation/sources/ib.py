@@ -126,7 +126,12 @@ class IbSource:
 
         out: list[UnifiedExecutionRow] = []
         for o in flex_rows.orders:
+            # Master ALLOC shares orderID with the client BUY/SELL row.
+            # Leave it off this view; /account-allocations reads it.
+            if o.get("buySell") == "ALLOC":
+                continue
             order_id = o.get("orderID") or ""
+            order_account = o.get("accountId") or ""
             out.append(
                 _row(
                     o,
@@ -136,6 +141,9 @@ class IbSource:
                 )
             )
             for f in fills_by_order.get(order_id, []):
+                fill_account = f.get("accountId") or ""
+                if f.get("buySell") == "ALLOC" or fill_account != order_account:
+                    continue
                 out.append(
                     _row(
                         f,

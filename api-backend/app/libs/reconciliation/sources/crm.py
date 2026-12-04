@@ -121,6 +121,10 @@ class CrmSource:
 
         out: list[UnifiedExecutionRow] = []
         for o in orders:
+            # Master ALLOC shares orderID with the client BUY/SELL row.
+            # Leave it off this view; /account-allocations reads it.
+            if o.buySell == "ALLOC":
+                continue
             out.append(
                 _row(
                     o,
@@ -130,6 +134,8 @@ class CrmSource:
                 )
             )
             for t in fills_by_order.get(o.orderID or "", []):
+                if t.buySell == "ALLOC" or t.accountId != o.accountId:
+                    continue
                 out.append(
                     _row(
                         t,

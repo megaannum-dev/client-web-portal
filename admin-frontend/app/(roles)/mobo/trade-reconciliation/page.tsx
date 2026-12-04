@@ -9,7 +9,7 @@
    nested Trade -> Order -> Execution and expandable to any of the
    three levels.
 
-   Tab 2 "Master ↔ Client Settlement" — a simple settlement table.
+   Tab 2 "Account Allocation Reconciliation" — a simple settlement table.
 
    DATA: `GET /api/mobo/executions` via `useExecutions`. It returns a
    TREE (`trades`), not a row list: a Trade spans CRM + IB + Portfolio
@@ -64,7 +64,7 @@ function SettlementPanel({ rows }: { rows: SettlementRow[] }) {
         <MetricStat label="Pending" value={pendingN} tone={pendingN ? "warn" : ""} icon={Clock} />
       </div>
       <div className="mb-[11px] flex flex-wrap items-center justify-between gap-2">
-        <span className="text-[15px] font-bold text-on-surface">Settlement detail</span>
+        <span className="text-[15px] font-bold text-on-surface">Account Allocation Reconciliation</span>
         <span className="text-[12.5px] text-secondary">master IB account ↔ client accounts (one per purpose)</span>
       </div>
       <div className="overflow-hidden rounded-xl border border-outline-variant bg-surface-lowest shadow-card">
@@ -175,7 +175,7 @@ export default function TradeReconciliationPage() {
       <TabBar
         tabs={[
           { key: "recon", label: "Three-System Reconciliation", badge: brokenN || undefined, tone: brokenN ? "warm" : "active" },
-          { key: "settle", label: "Master ↔ Client Settlement", badge: settlePending || undefined, tone: settlePending ? "warm" : "active" },
+          { key: "settle", label: "Account Allocation Reconciliation", badge: settlePending || undefined, tone: settlePending ? "warm" : "active" },
         ]}
         active={tab}
         onChange={(k) => setTab(k as "recon" | "settle")}
