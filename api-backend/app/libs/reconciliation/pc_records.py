@@ -9,9 +9,12 @@ from decimal import Decimal
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.libs.reconciliation.differences import _shares, _split_diffs
 from app.models.crm_records import PcOrderSplit
 from app.models.pc_data import PcIbLink, PcTrade
+from app.models.pm import ClientIbAccount, Model
 from app.models.reconciliation import Trade
+from app.models.users import ClientProfile
 
 # security_type -> (asset_category, uses underlying_symbol, carries expiry/strike/right)
 _SECURITY = {
@@ -127,3 +130,107 @@ def alloc_fills(db: Session, day: date) -> list[dict]:
         for row in rows
         if row.orderReference and row.accountId and row.quantity is not None
     ]
+
+
+def _account_labels(db: Session, accounts: set[str]) -> dict[str, tuple[str | None, str | None]]:
+    if not accounts:
+        return {}
+    rows = db.execute(
+        select(ClientIbAccount.ib_account, ClientProfile.client_ref, Model.code)
+        .join(ClientProfile, ClientProfile.user_id == ClientIbAccount.user_id)
+        .join(Model, Model.id == ClientIbAccount.model_id)
+        .where(ClientIbAccount.ib_account.in_(accounts))
+    ).all()
+    return {account: (client_ref, code) for account, client_ref, code in rows if account}
+
+
+def allocation_board(db: Session, day: date) -> dict:
+    """One PC/IB pair per (order_ref, ib_account).
+
+    IB quantity is the floored absolute ALLOC execution size. A pair is broken
+    when a side is missing or `_split_diffs` reports split_differs.
+    """
+    token = day.strftime("%Y%m%d")
+    trades = db.scalars(
+        select(Trade).where(
+            Trade.tradeDate == token,
+            Trade.buySell == "ALLOC",
+            Trade.orderReference.is_not(None),
+            Trade.orderReference != "",
+        )
+    ).all()
+    splits = db.scalars(select(PcOrderSplit).where(PcOrderSplit.trade_date == day)).all()
+
+    ib: dict[tuple[str, str], dict] = {}
+    for trade in trades:
+        ref, account = trade.orderReference, trade.accountId
+        if not ref or not account or trade.quantity is None:
+            continue
+        slot = ib.get((ref, account))
+        if slot is None:
+            slot = {
+                "shares": Decimal(0),
+                "notional": Decimal(0),
+                "commission": Decimal(0),
+                "priced": False,
+                "charged": False,
+            }
+            ib[(ref, account)] = slot
+        shares = _shares(trade.quantity)
+        slot["shares"] += shares
+        if trade.price is not None and shares:
+            slot["notional"] += shares * Decimal(str(trade.price))
+            slot["priced"] = True
+        if trade.commission is not None:
+            slot["commission"] += abs(Decimal(str(trade.commission)))
+            slot["charged"] = True
+
+    pc = {
+        (split.order_ref, split.ib_account): {
+            "quantity": int(split.quantity),
+            "strategy_code": split.strategy_code,
+        }
+        for split in splits
+    }
+    broken = {
+        (row["order_ref"], row["ib_account"])
+        for row in _split_diffs(
+            day.isoformat(),
+            [
+                {"order_ref": ref, "ib_account": account, "quantity": slot["shares"]}
+                for (ref, account), slot in ib.items()
+            ],
+            [
+                {"order_ref": ref, "ib_account": account, "quantity": row["quantity"]}
+                for (ref, account), row in pc.items()
+            ],
+        )
+    }
+    labels = _account_labels(db, {account for _, account in set(ib) | set(pc)})
+
+    pairs = []
+    for ref, account in sorted(set(ib) | set(pc)):
+        ib_slot = ib.get((ref, account))
+        pc_slot = pc.get((ref, account))
+        shares = ib_slot["shares"] if ib_slot else Decimal(0)
+        client_ref, model_code = labels.get(account, (None, None))
+        pairs.append({
+            "order_ref": ref,
+            "ib_account": account,
+            "quantity": int(shares) if ib_slot else None,
+            "avg_price": float(ib_slot["notional"] / shares) if ib_slot and ib_slot["priced"] and shares else None,
+            "commission_usd": float(ib_slot["commission"]) if ib_slot and ib_slot["charged"] else None,
+            "client_ref": client_ref,
+            "model_code": model_code or (pc_slot or {}).get("strategy_code"),
+            "broken": (ref, account) in broken or ib_slot is None or pc_slot is None,
+            "pc_quantity": pc_slot["quantity"] if pc_slot else None,
+            "ib_quantity": int(shares) if ib_slot else None,
+        })
+    return {
+        "day": day,
+        "split_differs": sum(1 for pair in pairs if pair["broken"]),
+        "orders": len({pair["order_ref"] for pair in pairs}),
+        "quantity_filled": sum(pair["ib_quantity"] or 0 for pair in pairs),
+        "client_accounts": len({pair["ib_account"] for pair in pairs}),
+        "pairs": pairs,
+    }
