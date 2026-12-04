@@ -22,7 +22,7 @@ from app.libs.post_trade_allocation.repository import PostTradeAllocationReposit
 from app.libs.reconciliation import contract  # noqa: F401  registers ("ib_difference", "1.0")
 from app.libs.reconciliation import ib_difference
 from app.libs.reconciliation.differences import diff
-from app.libs.reconciliation.pc_records import order_splits, pc_fills
+from app.libs.reconciliation.pc_records import alloc_fills, order_splits, pc_fills
 from app.models.crm_records import CrmIbDifference
 
 logger = logging.getLogger(__name__)
@@ -75,7 +75,7 @@ def generate_differences(db: Session) -> list[tuple[date, int]]:
 
 def _check_one(db: Session, day: date, pta_doc: dict, earlier: list[dict], fa_master: str, accounts: set[str],
                today: date) -> int | None:
-    found = diff(pta_doc, pc_fills(db, day, accounts), order_splits(db, day))
+    found = diff(pta_doc, pc_fills(db, day, accounts), order_splits(db, day), alloc_fills(db, day))
     sends = ib_difference.assign_ids(found, earlier)
     doc = sign(ib_difference.build(sends, pta_doc=pta_doc, fa_master=fa_master))
     ctx = Context(fa_master, accounts, US_HOLIDAYS, today=today,

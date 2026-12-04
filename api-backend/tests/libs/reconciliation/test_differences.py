@@ -28,8 +28,8 @@ def pc(**kw):
     return r
 
 
-def run(fills, pcs, splits=()):
-    out = diff({"trade_date": "2026-11-16", "fills": fills}, pcs, list(splits))
+def run(fills, pcs, splits=(), alloc=()):
+    out = diff({"trade_date": "2026-11-16", "fills": fills}, pcs, list(splits), list(alloc))
     json.dumps(out)
     return out
 
@@ -115,7 +115,11 @@ def test_split_differs_fair_share():
         {"order_ref": "O1", "ib_account": "U1111111", "quantity": 50},
         {"order_ref": "O1", "ib_account": "U2222222", "quantity": 50},
     ]
-    out = run(fills, pcs, splits)
+    alloc = [
+        {"order_ref": "O1", "ib_account": "U1111111", "quantity": 70},
+        {"order_ref": "O1", "ib_account": "U2222222", "quantity": 30},
+    ]
+    out = run(fills, pcs, splits, alloc)
     assert kinds(out) == ["split_differs", "split_differs"]
     a = out[0]
     assert a["ib_account"] == "U1111111" and a["order_ref"] == "O1" and a["side"] == "BUY"
@@ -131,12 +135,51 @@ def test_split_tolerance_under_one_unit():
         pc(ib_exec_id="E1", ib_trade_id="T1", quantity=D(10)),
         pc(ib_exec_id="E2", ib_trade_id="T2", ib_account="U2222222", quantity=D(10)),
     ]
-    # fair = 10.5 / 9.5 vs booked 10: both < 1 away
+    # fair = 10.5 / 9.5, floored to 10 / 9. Booked 10 matches 10; 10 vs 9 is one share.
     splits = [
         {"order_ref": "O1", "ib_account": "U1111111", "quantity": 21},
         {"order_ref": "O1", "ib_account": "U2222222", "quantity": 19},
     ]
+    alloc = [
+        {"order_ref": "O1", "ib_account": "U1111111", "quantity": 10},
+        {"order_ref": "O1", "ib_account": "U2222222", "quantity": 10},
+    ]
+    (d,) = run(fills, pcs, splits, alloc)
+    assert d["kind"] == "split_differs" and d["ib_account"] == "U2222222"
+    assert d["pc_has"] == {"quantity": 9} and d["ib_has"] == {"quantity": 10}
+
+
+def test_buy_sell_fills_do_not_split_differ():
+    fills = [
+        fill(ib_exec_id="E1", ib_trade_id="T1", order_ref="O1", ib_account="U1111111", quantity=70),
+        fill(ib_exec_id="E2", ib_trade_id="T2", order_ref="O1", ib_account="U2222222", quantity=30),
+    ]
+    pcs = [
+        pc(ib_exec_id="E1", ib_trade_id="T1", quantity=D(70)),
+        pc(ib_exec_id="E2", ib_trade_id="T2", ib_account="U2222222", quantity=D(30)),
+    ]
+    splits = [
+        {"order_ref": "O1", "ib_account": "U1111111", "quantity": 50},
+        {"order_ref": "O1", "ib_account": "U2222222", "quantity": 50},
+    ]
     assert run(fills, pcs, splits) == []
+
+
+def test_alloc_quantity_floors_toward_zero():
+    # -10.9 books 10. Totals match, so this is the direct full-fill compare.
+    alloc = [
+        {"order_ref": "O1", "ib_account": "U1111111", "quantity": D("-10.9")},
+        {"order_ref": "O1", "ib_account": "U2222222", "quantity": 40},
+    ]
+    splits = [
+        {"order_ref": "O1", "ib_account": "U1111111", "quantity": 20},
+        {"order_ref": "O1", "ib_account": "U2222222", "quantity": 30},
+    ]
+    out = run([], [], splits, alloc)
+    assert [(d["ib_account"], d["pc_has"], d["ib_has"], d["side"]) for d in out] == [
+        ("U1111111", {"quantity": 20}, {"quantity": 10}, "SELL"),
+        ("U2222222", {"quantity": 30}, {"quantity": 40}, "BUY"),
+    ]
 
 
 def test_trade_id_fallback_pairing():

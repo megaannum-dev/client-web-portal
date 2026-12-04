@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.models.crm_records import PcOrderSplit
 from app.models.pc_data import PcIbLink, PcTrade
+from app.models.reconciliation import Trade
 
 # security_type -> (asset_category, uses underlying_symbol, carries expiry/strike/right)
 _SECURITY = {
@@ -106,3 +107,23 @@ def order_splits(db: Session, day: date) -> list[dict]:
         .order_by(PcOrderSplit.order_ref, PcOrderSplit.ib_account)
     )
     return [{"order_ref": r.order_ref, "ib_account": r.ib_account, "quantity": int(r.quantity)} for r in rows]
+
+
+def alloc_fills(db: Session, day: date) -> list[dict]:
+    """Execution-grain ALLOC trades for the day. Quantity stays signed; the diff floors abs(quantity)."""
+    token = day.strftime("%Y%m%d")
+    rows = db.scalars(
+        select(Trade)
+        .where(
+            Trade.tradeDate == token,
+            Trade.buySell == "ALLOC",
+            Trade.orderReference.is_not(None),
+            Trade.orderReference != "",
+        )
+        .order_by(Trade.orderReference, Trade.accountId, Trade.tradeID)
+    )
+    return [
+        {"order_ref": row.orderReference, "ib_account": row.accountId, "quantity": row.quantity}
+        for row in rows
+        if row.orderReference and row.accountId and row.quantity is not None
+    ]

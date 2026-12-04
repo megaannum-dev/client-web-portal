@@ -7,7 +7,7 @@ end-of-day positions to compare.
 from __future__ import annotations
 
 from collections import defaultdict
-from decimal import Decimal
+from decimal import ROUND_DOWN, Decimal
 from typing import Any
 
 PRICE_TOL = Decimal("0.000001")
@@ -46,7 +46,65 @@ def _fill_refs(fill: dict) -> dict:
     }
 
 
-def diff(pta_doc: dict, pc_fills: list[dict], splits: list[dict]) -> list[dict]:
+def _shares(quantity: Any) -> Decimal:
+    """Absolute share count, rounded down. The sign is the side, not part of the quantity."""
+    return abs(_d(quantity)).to_integral_value(ROUND_DOWN)
+
+
+def _split_diffs(trade_date, alloc_fills: list[dict], splits: list[dict]) -> list[dict]:
+    """ALLOC executions vs pc_order_splits.
+
+    Full fill (booked total == split total): each account's booked shares vs its split.
+    Partial fill: floor of that account's fair share of the booked total.
+    A gap of one share or more is split_differs. No fractional quantity is written.
+    """
+    booked_total: dict[str, Decimal] = defaultdict(Decimal)
+    booked_acct: dict[tuple[str, str], Decimal] = defaultdict(Decimal)
+    side_of: dict[tuple[str, str], str] = {}
+    for fill in alloc_fills:
+        ref = fill.get("order_ref")
+        if not ref:
+            continue
+        signed = _d(fill["quantity"])
+        shares = _shares(signed)
+        key = (ref, fill["ib_account"])
+        booked_total[ref] += shares
+        booked_acct[key] += shares
+        if key not in side_of and signed != 0:
+            side_of[key] = "BUY" if signed > 0 else "SELL"
+
+    split_total: dict[str, Decimal] = defaultdict(Decimal)
+    for split in splits:
+        split_total[split["order_ref"]] += _d(split["quantity"])
+
+    out: list[dict] = []
+    for split in splits:
+        ref, acct = split["order_ref"], split["ib_account"]
+        if ref not in booked_total or not split_total[ref]:
+            continue
+        split_qty = _d(split["quantity"])
+        if booked_total[ref] == split_total[ref]:
+            expected = split_qty
+        else:
+            expected = (split_qty * booked_total[ref] / split_total[ref]).to_integral_value(ROUND_DOWN)
+        booked = booked_acct.get((ref, acct), Decimal(0))
+        if abs(booked - expected) >= 1:
+            out.append(
+                _row(
+                    trade_date, "split_differs", acct,
+                    {"quantity": _num(expected)}, {"quantity": _num(booked)},
+                    order_ref=ref, side=side_of.get((ref, acct)),
+                )
+            )
+    return out
+
+
+def diff(
+    pta_doc: dict,
+    pc_fills: list[dict],
+    splits: list[dict],
+    alloc_fills: list[dict] | None = None,
+) -> list[dict]:
     td = pta_doc["trade_date"]
     fills = [f for f in pta_doc.get("fills", []) if f.get("line_type") == "execution"]
     by_exec = {(f["ib_account"], f["ib_exec_id"]): i for i, f in enumerate(fills) if f.get("ib_exec_id")}
@@ -122,35 +180,7 @@ def diff(pta_doc: dict, pc_fills: list[dict], splits: list[dict]) -> list[dict]:
                 )
             )
 
-    # split_differs: each account's booked share of an order vs its fair share of the booked total.
-    # ponytail: leftover rule for partial fills is unspecified in the kit (slide 7); tolerate < 1 unit, tighten when PC publishes it.
-    booked_total: dict[str, Decimal] = defaultdict(Decimal)
-    booked_acct: dict[tuple[str, str], Decimal] = defaultdict(Decimal)
-    side_of: dict[tuple[str, str], str] = {}
-    for f in fills:
-        ref = f.get("order_ref")
-        if ref:
-            q = _d(f["quantity"])
-            booked_total[ref] += q
-            booked_acct[(ref, f["ib_account"])] += q
-            side_of.setdefault((ref, f["ib_account"]), f["side"])
-    split_total: dict[str, Decimal] = defaultdict(Decimal)
-    for s in splits:
-        split_total[s["order_ref"]] += _d(s["quantity"])
-    for s in splits:
-        ref, acct = s["order_ref"], s["ib_account"]
-        if ref not in booked_total or not split_total[ref]:
-            continue
-        fair = _d(s["quantity"]) * booked_total[ref] / split_total[ref]
-        booked = booked_acct.get((ref, acct), Decimal(0))
-        if abs(booked - fair) >= 1:
-            out.append(
-                _row(
-                    td, "split_differs", acct,
-                    {"quantity": _num(fair)}, {"quantity": _num(booked)},
-                    order_ref=ref, side=side_of.get((ref, acct)),
-                )
-            )
+    out.extend(_split_diffs(td, alloc_fills or [], splits))
 
     out.sort(key=lambda r: (
         r["ib_account"], r["kind"], r.get("ib_exec_id") or r.get("ib_trade_id") or r.get("order_ref") or ""
