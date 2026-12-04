@@ -55,6 +55,7 @@ export const ENDPOINTS = {
   },
   MOBO: {
     EXECUTIONS:    `${MOBO}/executions`,
+    ACCOUNT_ALLOCATIONS: `${MOBO}/account-allocations`,
     PTA:      `${MOBO}/post-trade-allocation`,
     PTA_RUNS: `${MOBO}/post-trade-allocation/runs`,
     PTA_HISTORY: `${MOBO}/post-trade-allocation/history`,

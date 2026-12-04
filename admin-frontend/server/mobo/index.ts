@@ -3,6 +3,7 @@
 import { apiClient, type APIResult } from "@/server/api-client";
 import { ENDPOINTS } from "@/server/endpoints";
 import type { PtaViewDTO, PtaRunsDTO, PtaHistoryDTO } from "@/lib/mobo/types";
+import type { AccountAllocationsDTO } from "@/lib/mobo/allocations";
 import type { UnifiedExecutionsViewDTO } from "@/lib/mobo/executions";
 
 export type { APIResult };
@@ -13,6 +14,13 @@ export async function getExecutions(day?: string): Promise<APIResult<UnifiedExec
     ? `${ENDPOINTS.MOBO.EXECUTIONS}?day=${encodeURIComponent(day)}`
     : ENDPOINTS.MOBO.EXECUTIONS;
   return apiClient<UnifiedExecutionsViewDTO>(path);
+}
+
+/** GET PC/IB allocation pairs for one trade date. */
+export async function getAccountAllocations(day: string): Promise<APIResult<AccountAllocationsDTO>> {
+  return apiClient<AccountAllocationsDTO>(
+    `${ENDPOINTS.MOBO.ACCOUNT_ALLOCATIONS}?day=${encodeURIComponent(day)}`,
+  );
 }
 
 /** GET the view for a trade date; omitted date = most recent run (§4.1). */

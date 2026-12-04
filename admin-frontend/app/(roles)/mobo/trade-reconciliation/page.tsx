@@ -9,7 +9,8 @@
    nested Trade -> Order -> Execution and expandable to any of the
    three levels.
 
-   Tab 2 "Account Allocation Reconciliation" — a simple settlement table.
+   Tab 2 "Account Allocation Reconciliation" — split-differ cards and
+   one expandable row per PC/IB pair.
 
    DATA: `GET /api/mobo/executions` via `useExecutions`. It returns a
    TREE (`trades`), not a row list: a Trade spans CRM + IB + Portfolio
@@ -28,91 +29,30 @@
    notice above the table — otherwise a partial day would look identical
    to a complete one.
 
-   The Settlement tab reads `loadSettlement()`, which is EMPTY — its
-   mock was deleted and no settlement source is wired yet.
+   The allocation tab reads `GET /api/mobo/account-allocations` for the
+   same day as the executions view.
    ============================================================ */
 
 import { useCallback, useMemo, useRef, useState } from "react";
-import { Download, Clock, Check, Database, Users, AlertCircle } from "@/lib/icons";
+import { Download, AlertCircle } from "@/lib/icons";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { Button } from "@/components/ui/Button";
-import { Chip } from "@/components/ui/Chip";
-import { MetricStat, SegBar } from "@/components/mobo/Shared";
+import { SegBar } from "@/components/mobo/Shared";
 import { TabBar } from "@/components/mobo/TabBar";
 import { DateControl } from "@/components/ui/DateControl";
+import { AllocationPanel } from "@/components/mobo/recon/AllocationPanel";
 import { ExceptionBento } from "@/components/mobo/recon/ExceptionBento";
 import { ReconGrid } from "@/components/mobo/recon/ReconGrid";
+import { useAccountAllocations } from "@/hooks/api/useAccountAllocations";
 import { useExecutions } from "@/hooks/api/useExecutions";
-import { loadSettlement, type SettlementRow } from "@/lib/mobo/commissions";
 import { fmtDayLabel, mapExecutions } from "@/lib/mobo/executions";
 import TradeReconciliationSkeleton from "./Skeleton";
-
-/* ---- settlement tab — ported from MoboRecon.jsx's SettlementPanel.
-   `loadSettlement()` returns pre-formatted amounts, so there's nothing
-   to compute here, just render. Empty today — see the seam. */
-function SettlementPanel({ rows }: { rows: SettlementRow[] }) {
-  const masterN = rows.filter((r) => r.type === "Master").length;
-  const clientN = rows.filter((r) => r.type === "Client").length;
-  const pendingN = rows.filter((r) => r.status === "Pending").length;
-  const settledN = rows.length - pendingN;
-  return (
-    <div>
-      <div className="mb-5 grid grid-cols-2 gap-3.5 lg:grid-cols-4">
-        <MetricStat label="Master accounts" value={masterN} icon={Database} />
-        <MetricStat label="Client accounts" value={clientN} icon={Users} />
-        <MetricStat label="Settled" value={settledN} tone="ok" icon={Check} />
-        <MetricStat label="Pending" value={pendingN} tone={pendingN ? "warn" : ""} icon={Clock} />
-      </div>
-      <div className="mb-[11px] flex flex-wrap items-center justify-between gap-2">
-        <span className="text-[15px] font-bold text-on-surface">Account Allocation Reconciliation</span>
-        <span className="text-[12.5px] text-secondary">master IB account ↔ client accounts (one per purpose)</span>
-      </div>
-      <div className="overflow-hidden rounded-xl border border-outline-variant bg-surface-lowest shadow-card">
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[560px] border-collapse text-[13.5px]">
-            <thead>
-              <tr>
-                {["Account", "Type", "Model", "Amount", "Status"].map((h, i) => (
-                  <th
-                    key={h}
-                    className={`whitespace-nowrap bg-surface-low px-4 py-2.5 text-[10.5px] font-bold uppercase tracking-[0.05em] text-secondary ${i >= 3 ? "text-right" : "text-left"}`}
-                  >
-                    {h}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {rows.length === 0 && (
-                <tr>
-                  <td colSpan={5} className="border-t border-outline-variant px-4 py-12 text-center text-[13px] text-secondary">
-                    No settlement data — no settlement source is wired yet.
-                  </td>
-                </tr>
-              )}
-              {rows.map((r, i) => (
-                <tr key={r.key} className={r.type === "Master" ? "bg-surface-low" : ""}>
-                  <td className={`px-4 py-3 ${i ? "border-t border-outline-variant" : ""} ${r.type === "Master" ? "font-bold" : "font-medium"}`}>{r.account}</td>
-                  <td className={`px-4 py-3 ${i ? "border-t border-outline-variant" : ""} ${r.type === "Master" ? "font-bold text-primary" : "font-medium text-secondary"}`}>{r.type}</td>
-                  <td className={`px-4 py-3 ${i ? "border-t border-outline-variant" : ""}`}>{r.model}</td>
-                  <td className={`px-4 py-3 text-right font-bold tabular-nums ${i ? "border-t border-outline-variant" : ""}`}>{r.amount}</td>
-                  <td className={`px-4 py-3 text-right ${i ? "border-t border-outline-variant" : ""}`}>
-                    <Chip tone={r.status === "Pending" ? "warm" : "active"} dot={false}>{r.status}</Chip>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </div>
-  );
-}
 
 export default function TradeReconciliationPage() {
   const [day, setDay] = useState<string | undefined>(undefined);
   const { data, loading, error } = useExecutions(day);
-  const settlementRows = loadSettlement();
+  const allocDay = day ?? data?.day ?? undefined;
+  const alloc = useAccountAllocations(allocDay);
 
   const [tab, setTab] = useState<"recon" | "settle">("recon");
 
@@ -141,7 +81,7 @@ export default function TradeReconciliationPage() {
   const warn = Math.round((breakN / total) * 100);
   const ok = 100 - bad - warn; // absorbs the rounding so the bar always fills
 
-  const settlePending = settlementRows.filter((r) => r.status === "Pending").length;
+  const splitDiffers = alloc.data?.split_differs ?? 0;
 
   if (loading && !data) return <TradeReconciliationSkeleton />;
 
@@ -175,14 +115,14 @@ export default function TradeReconciliationPage() {
       <TabBar
         tabs={[
           { key: "recon", label: "Three-System Reconciliation", badge: brokenN || undefined, tone: brokenN ? "warm" : "active" },
-          { key: "settle", label: "Account Allocation Reconciliation", badge: settlePending || undefined, tone: settlePending ? "warm" : "active" },
+          { key: "settle", label: "Account Allocation Reconciliation", badge: splitDiffers || undefined, tone: splitDiffers ? "warm" : "active" },
         ]}
         active={tab}
         onChange={(k) => setTab(k as "recon" | "settle")}
       />
 
       {tab === "settle" ? (
-        <SettlementPanel rows={settlementRows} />
+        <AllocationPanel data={alloc.data} loading={alloc.loading} error={alloc.error} dayLabel={dayLabel} />
       ) : (
         <>
           <ExceptionBento trades={trades} dayLabel={dayLabel} />
