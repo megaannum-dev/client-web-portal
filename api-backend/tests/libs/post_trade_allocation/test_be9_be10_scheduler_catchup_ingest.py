@@ -78,6 +78,31 @@ def test_should_fire_true_on_drift_past_target_minute(monkeypatch):
     assert sched._should_fire(_at(2026, 6, 3, 19, 1), None) is True
 
 
+def test_should_fire_false_on_et_weekend_even_if_that_day_is_enabled(monkeypatch):
+    monkeypatch.setattr(sched, "_TARGET_H", 18)
+    monkeypatch.setattr(sched, "_TARGET_M", 0)
+    monkeypatch.setattr(sched, "PTA_SCHEDULER_DAYS", {"MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"})
+    assert sched._should_fire(_at(2026, 6, 6, 18, 0), None) is False
+    assert sched._should_fire(_at(2026, 6, 7, 18, 0), None) is False
+
+
+def test_should_fire_false_on_us_holiday_even_on_an_enabled_weekday(monkeypatch):
+    monkeypatch.setattr(sched, "_TARGET_H", 18)
+    monkeypatch.setattr(sched, "_TARGET_M", 0)
+    monkeypatch.setattr(sched, "PTA_SCHEDULER_DAYS", {"THU", "FRI"})
+    # 2026-01-01 is a Thursday and a US holiday.
+    assert sched._should_fire(_at(2026, 1, 1, 18, 0), None) is False
+
+
+def test_should_fire_uses_the_eastern_date_when_the_clock_zone_differs(monkeypatch):
+    monkeypatch.setattr(sched, "_TARGET_H", 18)
+    monkeypatch.setattr(sched, "_TARGET_M", 0)
+    monkeypatch.setattr(sched, "PTA_SCHEDULER_DAYS", {"FRI"})
+    # Friday 22:00 Pacific is already Saturday in New York, so the ET date blocks it.
+    pacific = datetime(2026, 1, 2, 22, 0, tzinfo=ZoneInfo("America/Los_Angeles"))
+    assert sched._should_fire(pacific, None) is False
+
+
 # --- Unit 10 (rework): _ingest_days gap fill ---------------------------------
 
 
@@ -280,6 +305,7 @@ def test_run_scheduled_skips_allocation_run_when_disabled(monkeypatch):
     start_scheduler's loop-level gate."""
     monkeypatch.setattr(sched, "IB_INGEST_ENABLED", True)
     monkeypatch.setattr(sched, "PTA_SCHEDULER_ENABLED", False)
+    monkeypatch.setattr(sched, "IB_DIFFERENCE_ENABLED", False)
 
     calls = []
 

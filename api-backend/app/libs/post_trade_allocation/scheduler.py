@@ -1,11 +1,11 @@
 """Post-trade allocation scheduler — BE-8.
 
-Env-gated weekday auto-run job, mirroring app/libs/allocation_matrix/scheduler.py.
-Two independent gates: IB_INGEST_ENABLED (default true) and
-PTA_SCHEDULER_ENABLED (default true) -- the loop starts if either is on, and
-each half of _run_scheduled checks its own flag. This scheduler is the only
-trigger of the daily post_trade_allocation document (the manual run route was
-removed).
+Env-gated weekday auto-run. The loop is app.core.scheduler.IntervalTask.
+The task starts when any ingest or document gate is on. Each step checks its
+own flag: trade-confirm ingest, activity ingest, the post-trade allocation
+document, then ib_difference. A non-trade date in America/New_York (weekend
+or us_holiday.json) never fires. This scheduler is the only trigger of the
+daily post_trade_allocation document (the manual run route was removed).
 """
 
 from __future__ import annotations
@@ -15,6 +15,9 @@ import logging
 import os
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
+
+from app.core.crm_contract import US_HOLIDAYS
+from app.core.scheduler import IntervalTask
 
 logger = logging.getLogger(__name__)
 
@@ -28,7 +31,7 @@ def _env_bool(name: str, default: bool) -> bool:
 PTA_SCHEDULER_ENABLED = _env_bool("PTA_SCHEDULER_ENABLED", True)
 IB_INGEST_ENABLED = _env_bool("IB_INGEST_ENABLED", True)
 ALLOCATION_INGEST_ENABLED = _env_bool("ALLOCATION_INGEST_ENABLED", True)  # Activity Flex archive
-IB_DIFFERENCE_ENABLED = _env_bool("IB_DIFFERENCE_ENABLED", False)  # ib_difference rows after the PTA run
+IB_DIFFERENCE_ENABLED = _env_bool("IB_DIFFERENCE_ENABLED", True)  # ib_difference rows after the PTA run
 PTA_SCHEDULER_TIME = os.getenv("PTA_SCHEDULER_TIME", "18:00")
 PTA_SCHEDULER_TZ = os.getenv("PTA_SCHEDULER_TZ", "America/New_York")
 PTA_SCHEDULER_DAYS = {
@@ -64,6 +67,11 @@ def _should_fire(now: datetime, fired_today: str | None) -> bool:
     an EMPTY run), so the cost is a spare run row. Persist the last fired day
     if that ever matters.
     """
+    et = now.astimezone(_ET)
+    # Weekend and US holiday are non-trade dates in Eastern Time. The
+    # weekday allow-list cannot put one of those dates back on.
+    if et.weekday() >= 5 or et.date() in US_HOLIDAYS:
+        return False
     today_token = _WEEKDAY_TOKENS[now.weekday()]
     today_str = now.strftime("%Y-%m-%d")
     if today_token not in PTA_SCHEDULER_DAYS or fired_today == today_str:
@@ -117,21 +125,33 @@ def _ingest_days(today: date, failed: set[date] = frozenset(), archived=None) ->
     return sorted({*gap, today})
 
 
+_ET = ZoneInfo("America/New_York")
+# Set only after a tick's work returns, so a failed tick fires again.
+_fired_today: str | None = None
+_armed_day: str | None = None
+
+
+def _due() -> bool:
+    """Module-level run_condition: clock, weekday allow-list, and the ET trade date."""
+    global _armed_day
+    now = datetime.now(tz=ZoneInfo(PTA_SCHEDULER_TZ))
+    if not _should_fire(now, _fired_today):
+        return False
+    _armed_day = now.strftime("%Y-%m-%d")
+    return True
+
+
+async def _tick() -> None:
+    global _fired_today
+    await _run_scheduled()
+    _fired_today = _armed_day
+
+
 async def _scheduled_job() -> None:
-    tz = ZoneInfo(PTA_SCHEDULER_TZ)
-    # YYYY-MM-DD guard against firing twice on the same day
-    fired_today: str | None = None
-    while True:
-        await asyncio.sleep(_TICK_SECONDS)
-        try:
-            now = datetime.now(tz=tz)
-            if _should_fire(now, fired_today):
-                await _run_scheduled()
-                fired_today = now.strftime("%Y-%m-%d")
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.exception("PTA scheduler: unexpected error in tick")
+    """Test seam: run this job's interval loop until cancelled."""
+    global _fired_today
+    _fired_today = None
+    await make_task()._run()
 
 
 async def _ingest_window(today: date) -> None:
@@ -243,8 +263,14 @@ async def _run_scheduled() -> None:
 
     if not PTA_SCHEDULER_ENABLED:
         logger.info("PTA scheduler: document run skipped (PTA_SCHEDULER_ENABLED=false)")
-        return
+    else:
+        await _run_documents()
 
+    if IB_DIFFERENCE_ENABLED:
+        await _run_differences()
+
+
+async def _run_documents() -> None:
     from app.core.database import SessionLocal
     from app.libs.post_trade_allocation.service import PostTradeAllocationService
 
@@ -266,9 +292,6 @@ async def _run_scheduled() -> None:
     finally:
         db.close()
 
-    if IB_DIFFERENCE_ENABLED:
-        await _run_differences()
-
 
 async def _run_differences() -> None:
     """Check the new bookings against PC's rows: writes the day's ib_difference rows."""
@@ -286,22 +309,41 @@ async def _run_differences() -> None:
         db.close()
 
 
+def _gates_open() -> bool:
+    """True when any ingest or document gate would do work on a fire."""
+    return bool(
+        IB_INGEST_ENABLED
+        or ALLOCATION_INGEST_ENABLED
+        or PTA_SCHEDULER_ENABLED
+        or IB_DIFFERENCE_ENABLED
+    )
+
+
+def make_task() -> IntervalTask:
+    return IntervalTask(
+        task_name="pta_scheduler",
+        tick=_TICK_SECONDS,
+        run_condition=_due,
+        work=[_tick],
+        start=_gates_open,
+    )
+
+
 def start_scheduler() -> asyncio.Task | None:  # type: ignore[type-arg]
-    """Registered from app/main.py lifespan. Starts when IB_INGEST_ENABLED
-    (default true) or PTA_SCHEDULER_ENABLED (default true) is set; no-ops
-    (returns None) only when both are false. Gated separately so disabling
-    the document run for a day never silently stops data ingestion -- every
-    endpoint would keep returning 200 with stale data."""
-    if not (IB_INGEST_ENABLED or PTA_SCHEDULER_ENABLED or ALLOCATION_INGEST_ENABLED):
+    """Registered from app/main.py lifespan. Starts when any ingest or document
+    gate is on; returns None only when all of them are false. Disabling the
+    document run never stops ingestion or the difference check."""
+    if not _gates_open():
         logger.info("PTA scheduler disabled (all of its gates are false)")
         return None
-    task = asyncio.create_task(_scheduled_job(), name="pta_scheduler")
+    task = make_task().attach()
     logger.info(
-        "PTA scheduler started: %s %s on %s (ingest=%s, document=%s)",
+        "PTA scheduler started: %s %s on %s (ingest=%s, document=%s, difference=%s)",
         PTA_SCHEDULER_TIME,
         PTA_SCHEDULER_TZ,
         sorted(PTA_SCHEDULER_DAYS),
         IB_INGEST_ENABLED,
         PTA_SCHEDULER_ENABLED,
+        IB_DIFFERENCE_ENABLED,
     )
     return task

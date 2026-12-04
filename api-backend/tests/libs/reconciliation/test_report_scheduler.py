@@ -1,4 +1,8 @@
-"""The PTA scheduler runs the ib_difference check after the document run, only when IB_DIFFERENCE_ENABLED."""
+"""The PTA scheduler runs the ib_difference check after the document run.
+
+IB_DIFFERENCE_ENABLED defaults on. Turning it off skips the check. Turning the
+document gate off does not.
+"""
 from __future__ import annotations
 
 import asyncio
@@ -21,13 +25,19 @@ def calls(monkeypatch):
     return seen
 
 
-def test_differences_run_after_the_document_run_when_enabled(monkeypatch, calls):
-    monkeypatch.setattr(sched, "IB_DIFFERENCE_ENABLED", True)
+def test_differences_run_after_the_document_run_by_default(calls):
+    assert sched.IB_DIFFERENCE_ENABLED is True
     asyncio.run(sched._run_scheduled())
     assert calls == ["pta", "diff"]
 
 
-def test_differences_skipped_by_default(calls):
-    assert sched.IB_DIFFERENCE_ENABLED is False
+def test_differences_skipped_when_disabled(monkeypatch, calls):
+    monkeypatch.setattr(sched, "IB_DIFFERENCE_ENABLED", False)
     asyncio.run(sched._run_scheduled())
     assert calls == ["pta"]
+
+
+def test_differences_still_run_when_the_document_gate_is_off(monkeypatch, calls):
+    monkeypatch.setattr(sched, "PTA_SCHEDULER_ENABLED", False)
+    asyncio.run(sched._run_scheduled())
+    assert calls == ["diff"]

@@ -58,6 +58,9 @@ class _ScriptedDatetime:
 
 @pytest.fixture
 def fast_clock(monkeypatch):
+    import app.core.scheduler as interval_scheduler
+
+    monkeypatch.setattr(interval_scheduler, "asyncio", _FakeAsyncioNamespace())
     monkeypatch.setattr(sched, "asyncio", _FakeAsyncioNamespace())
 
     def _install(queue):
@@ -90,6 +93,7 @@ def test_start_scheduler_returns_none_when_disabled(monkeypatch):
     monkeypatch.setattr(sched, "PTA_SCHEDULER_ENABLED", False)
     monkeypatch.setattr(sched, "IB_INGEST_ENABLED", False)
     monkeypatch.setattr(sched, "ALLOCATION_INGEST_ENABLED", False)
+    monkeypatch.setattr(sched, "IB_DIFFERENCE_ENABLED", False)
     assert sched.start_scheduler() is None
 
 
@@ -248,6 +252,7 @@ def test_run_scheduled_with_nothing_to_allocate_completes_cleanly(
     # half only (no real IB network call from the ingest half).
     monkeypatch.setattr(sched, "IB_INGEST_ENABLED", False)
     monkeypatch.setattr(sched, "PTA_SCHEDULER_ENABLED", True)
+    monkeypatch.setattr(sched, "IB_DIFFERENCE_ENABLED", False)
 
     with caplog.at_level(logging.INFO):
         asyncio.run(sched._run_scheduled())

@@ -186,6 +186,7 @@ def test_run_scheduled_activity_pass_is_gated(monkeypatch):
     monkeypatch.setattr(sched, "_ingest_activity_window", fake_window)
     monkeypatch.setattr(sched, "IB_INGEST_ENABLED", False)
     monkeypatch.setattr(sched, "PTA_SCHEDULER_ENABLED", False)
+    monkeypatch.setattr(sched, "IB_DIFFERENCE_ENABLED", False)
     monkeypatch.setattr(sched, "ALLOCATION_INGEST_ENABLED", True)
     asyncio.run(sched._run_scheduled())
     assert len(calls) == 1

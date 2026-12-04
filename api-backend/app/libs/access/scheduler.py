@@ -1,27 +1,23 @@
 """Asyncio background scheduler that sweeps expired page-access overrides
-(delete + `override.expired` audit row). Mirrors
-app/libs/onboarding/scheduler.py's shape exactly: pure asyncio, no
-apscheduler dependency, hourly tick wrapped in try/except Exception."""
+(delete + `override.expired` audit row). The loop is
+app.core.scheduler.IntervalTask: pure asyncio, no apscheduler dependency.
+A tick runs the sweep; unexpected errors are logged and the loop continues.
+"""
 
 from __future__ import annotations
 
 import asyncio
 import logging
 
+from app.core.scheduler import IntervalTask
+
 logger = logging.getLogger(__name__)
 
-_TICK_SECONDS = 3600  # hourly, matching the sibling schedulers
+TICK_SECONDS = 86_400  # once a day
 
 
 async def _override_expiry_job() -> None:
-    while True:
-        await asyncio.sleep(_TICK_SECONDS)
-        try:
-            await _sweep_expired_overrides()
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.exception("Access override scheduler: unexpected error in tick")
+    await make_task()._run()
 
 
 async def _sweep_expired_overrides() -> None:
@@ -37,7 +33,16 @@ async def _sweep_expired_overrides() -> None:
         db.close()
 
 
+def make_task() -> IntervalTask:
+    return IntervalTask(
+        task_name="access_override_expiry_scheduler",
+        tick=TICK_SECONDS,
+        work=[_sweep_expired_overrides],
+    )
+
+
 def start_scheduler() -> asyncio.Task:  # type: ignore[type-arg]
-    task = asyncio.create_task(_override_expiry_job(), name="access_override_expiry_scheduler")
-    logger.info("Access override expiry scheduler started (tick every %d s)", _TICK_SECONDS)
+    task = make_task().attach()
+    assert task is not None
+    logger.info("Access override expiry scheduler started (tick every %d s)", TICK_SECONDS)
     return task

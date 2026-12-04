@@ -66,16 +66,20 @@ async def lifespan(_: FastAPI):  # type: ignore[type-arg]
         # ponytail: warn, don't fail closed — without a key the PTA run writes nothing and retries next run
         logger.error("CRM signing key %s unavailable: %s", key_id, exc)
     logger.info("Database migrations are applied before application startup.")
+    # Each start_* builds an app.core.scheduler.IntervalTask and attaches it.
     scheduler_task = start_scheduler()
     pta_scheduler_task = start_pta_scheduler()
     onboarding_scheduler_task = start_onboarding_scheduler()
     override_expiry_scheduler_task = start_override_expiry_scheduler()
     yield
-    scheduler_task.cancel()
-    if pta_scheduler_task is not None:
-        pta_scheduler_task.cancel()
-    onboarding_scheduler_task.cancel()
-    override_expiry_scheduler_task.cancel()
+    for task in (
+        scheduler_task,
+        pta_scheduler_task,
+        onboarding_scheduler_task,
+        override_expiry_scheduler_task,
+    ):
+        if task is not None:
+            task.cancel()
 
 
 settings = get_settings()
