@@ -49,6 +49,8 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(_: FastAPI):  # type: ignore[type-arg]
     settings = get_settings()
+    allowed_origins = [o.strip() for o in settings.cors_origins.split(",") if o.strip()]
+    logger.info("CORS allow_origins: %s", allowed_origins)
     if settings.app_env == "production" and settings.firebase_auth_disabled:
         raise RuntimeError(
             "Fail-closed: firebase_auth_disabled cannot be enabled when APP_ENV=production."
