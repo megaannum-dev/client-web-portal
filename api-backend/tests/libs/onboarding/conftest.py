@@ -34,7 +34,6 @@ from app.libs.onboarding.schemas import StartOnboardingReq, VerdictBatchReq, Ver
 from app.libs.onboarding.service import OnboardingService
 from app.models.onboarding import AllotRdmpKind, AllotRdmpStatus, ClientAllotmentRedemption
 from app.models.pm import ClientSubscription, Model
-from app.models.post_trade_allocation import ClientPortfolio
 from app.models.users import AccountStatus, AdminProfile, AdminRole, ClientProfile, Portal, User
 from tests.libs.clients.conftest import FakeIdentityService
 
@@ -47,7 +46,6 @@ __all__ = [
     "make_client",
     "make_ib",
     "make_model",
-    "make_portfolio",
     "make_start_req",
     "make_subscription",
     "run_to_reviewing",
@@ -217,27 +215,6 @@ def make_subscription(
     session.add(sub)
     session.commit()
     return sub
-
-
-def make_portfolio(
-    session,
-    user: User,
-    *,
-    cash_deposit: Decimal = Decimal("0"),
-    amount_in_trade: Decimal = Decimal("0"),
-    previous_amount_in_trade: Decimal = Decimal("0"),
-) -> ClientPortfolio:
-    """016 BE-2/BE-4/BE-5: seeds client_portfolios for the D-1 paired-shift
-    tests -- same plain session.add+commit style as make_client above."""
-    portfolio = ClientPortfolio(
-        user_id=user.id,
-        cash_deposit=cash_deposit,
-        amount_in_trade=amount_in_trade,
-        previous_amount_in_trade=previous_amount_in_trade,
-    )
-    session.add(portfolio)
-    session.commit()
-    return portfolio
 
 
 def make_allotment(

@@ -319,7 +319,9 @@ def test_start_scheduler_returns_an_asyncio_task(monkeypatch):
 
 
 def test_renewal_check_job_calls_trigger_due_renewals_every_tick(monkeypatch):
-    monkeypatch.setattr(sched, "asyncio", _FakeAsyncioNamespace())
+    import app.core.scheduler as interval_scheduler
+
+    monkeypatch.setattr(interval_scheduler, "asyncio", _FakeAsyncioNamespace())
     calls = []
 
     async def _fake_trigger():
@@ -336,7 +338,9 @@ def test_renewal_check_job_calls_trigger_due_renewals_every_tick(monkeypatch):
 
 
 def test_renewal_check_job_tick_exception_is_logged_not_raised(monkeypatch, caplog):
-    monkeypatch.setattr(sched, "asyncio", _FakeAsyncioNamespace())
+    import app.core.scheduler as interval_scheduler
+
+    monkeypatch.setattr(interval_scheduler, "asyncio", _FakeAsyncioNamespace())
     calls = []
 
     async def _boom_then_cancel():

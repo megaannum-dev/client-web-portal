@@ -5,9 +5,10 @@ Model/material/change Pydantic schemas for the trade_models module.
 
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -31,6 +32,45 @@ def _coerce_symbols(v):
     if v is None:
         return v
     return [{"symbol": s} if isinstance(s, str) else s for s in v]
+
+
+_BOOK_CODES = ("dt", "pt", "inb")
+
+
+def _validate_required_books(v):
+    """One to three unique book codes. None means the caller omitted the field."""
+    if v is None:
+        return v
+    if not isinstance(v, list) or len(v) < 1 or len(v) > 3:
+        raise ValueError("Select one to three books.")
+    if len(set(v)) != len(v):
+        raise ValueError("Duplicate book codes are not allowed.")
+    if any(code not in _BOOK_CODES for code in v):
+        raise ValueError("Unknown book code.")
+    return [code for code in _BOOK_CODES if code in v]
+
+
+_CODE_RE = re.compile(r"^[A-Z][A-Z0-9]{1,9}$")
+_PERMISSIONS = ("stocks", "options", "futures")
+Permission = Literal["stocks", "options", "futures"]
+
+
+def _validate_code(v):
+    """CRM contract model_code. None means unset (the column is nullable)."""
+    if v is not None and not (isinstance(v, str) and _CODE_RE.fullmatch(v)):
+        raise ValueError("Code must be 2-10 characters: A-Z then A-Z or 0-9.")
+    return v
+
+
+def _validate_permissions(v):
+    """Unique values from stocks/options/futures. None means unset."""
+    if v is None:
+        return v
+    if not isinstance(v, list) or len(set(v)) != len(v):
+        raise ValueError("Duplicate permissions are not allowed.")
+    if any(p not in _PERMISSIONS for p in v):
+        raise ValueError("Unknown permission.")
+    return v
 
 
 class SymbolOut(BaseModel):
@@ -74,12 +114,18 @@ class ModelCreate(BaseModel):
     mgmt_fee: float | None = Field(default=None, ge=0, lt=1, description=_FEE_DESC)
     incentive_fee: float | None = Field(default=None, ge=0, lt=1, description=_FEE_DESC)
     symbols: list[SymbolIn] | None = None
+    required_books: list[Literal["dt", "pt", "inb"]]
     # Optional, matching the nullable column and ModelUpdate: making it required
     # was an unversioned break -- a draft model is created before its master IB
     # account is known, and existing clients never sent the field.
     master_ib_account: str | None = None
+    code: str | None = None
+    permissions: list[Permission] | None = None
 
     _coerce_symbols = field_validator("symbols", mode="before")(_coerce_symbols)
+    _books = field_validator("required_books", mode="before")(_validate_required_books)
+    _code = field_validator("code", mode="before")(_validate_code)
+    _permissions = field_validator("permissions", mode="before")(_validate_permissions)
 
 
 class ModelUpdate(BaseModel):
@@ -97,9 +143,15 @@ class ModelUpdate(BaseModel):
     incentive_fee: float | None = Field(default=None, ge=0, lt=1, description=_FEE_DESC)
     status: str | None = None  # "live" | "deleted" — triggers state machine
     symbols: list[SymbolIn] | None = None
+    required_books: list[Literal["dt", "pt", "inb"]] | None = None
     master_ib_account: str | None = None
+    code: str | None = None
+    permissions: list[Permission] | None = None
 
     _coerce_symbols = field_validator("symbols", mode="before")(_coerce_symbols)
+    _books = field_validator("required_books", mode="before")(_validate_required_books)
+    _code = field_validator("code", mode="before")(_validate_code)
+    _permissions = field_validator("permissions", mode="before")(_validate_permissions)
 
 
 class ModelOut(BaseModel):
@@ -122,6 +174,9 @@ class ModelOut(BaseModel):
     incentive_fee: float | None = Field(default=None, ge=0, lt=1, description=_FEE_DESC)
     symbols: list[SymbolOut] = []
     master_ib_account: str | None = None
+    required_books: list[Literal["dt", "pt", "inb"]]
+    code: str | None = None
+    permissions: list[Permission] | None = None
 
     model_config = {"from_attributes": True}
 
@@ -139,6 +194,11 @@ class ModelsListOut(BaseModel):
 
 class ModelStatusUpdate(BaseModel):
     status: ModelStatus
+
+
+class IbAccountOption(BaseModel):
+    master: str
+    free_count: int
 
 
 # ---------------------------------------------------------------------------

@@ -67,6 +67,8 @@ export default function ModelManagementPage() {
       risk: src.risk ?? undefined, liquidity: src.liquidity ?? undefined,
       reporting: src.reporting ?? undefined, nav_perf: src.nav_perf ?? undefined,
       mgmt_fee: src.mgmt_fee, incentive_fee: src.incentive_fee,
+      required_books: [...src.required_books],
+      permissions: src.permissions ? [...src.permissions] : null, // code is unique, so not copied
     });
     setOpenId(null); setCreating(true);
   };

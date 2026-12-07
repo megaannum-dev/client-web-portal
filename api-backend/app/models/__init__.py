@@ -24,17 +24,26 @@ from app.models.pm import (  # noqa: F401
     AllocationPeriodModel,
 )
 from app.models.pc_data import (  # noqa: F401
+    LinkClass,
     PcEngineRun,
+    PcIbLink,
     PcOrder,
     PcOrderEvent,
     PcTrade,
 )
 from app.models.post_trade_allocation import (  # noqa: F401
-    RunStatus,
-    RunTrigger,
-    PostTradeAllocationRun,
-    PostTradeAllocation,
-    ClientPortfolio,
+    CrmPostTradeAllocation,
+)
+from app.models.allocation_report import (  # noqa: F401
+    ApprovalKind,
+    CrmAllocationSnapshot,
+    PcAllocationApproval,
+    PcAllocationStatus,
+)
+from app.models.crm_records import (  # noqa: F401
+    CrmIbDifference,
+    PcOrderSplit,
+    PcRecordStatus,
 )
 from app.models.onboarding import (  # noqa: F401
     ClientOnboarding,

@@ -9,12 +9,14 @@ per-event landing table; `last_event_utc` (orders) and `executed_at_utc`
 
 from __future__ import annotations
 
+import logging
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import ClassVar, Literal, cast
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import select, tuple_
+from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.orm import Session
 
 from app.libs.reconciliation.sources._transform import (
@@ -23,8 +25,10 @@ from app.libs.reconciliation.sources._transform import (
     et_to_utc,
     osi_strip,
 )
-from app.models.pc_data import PcOrder, PcTrade
+from app.models.pc_data import PcIbLink, PcOrder, PcTrade
 from app.schemas.unified_execution import UnifiedExecutionRow
+
+logger = logging.getLogger(__name__)
 
 _UTC = ZoneInfo("UTC")
 
@@ -46,17 +50,10 @@ def _direction(net_fill_quantity: Decimal | None) -> str:
 
 
 def _order_row(o: PcOrder) -> UnifiedExecutionRow:
-    # `last_event_utc` is the wrong instant to match on. It is the last LIFECYCLE
-    # event, so for an order partially filled and then cancelled it is the cancel:
-    # order 22|8 filled at 19:50:31.667 and was cancelled at 20:15:00.385, and CRM's
-    # counterpart fill is stamped 19:50:31 -- agreeing to the second with the fill
-    # and sitting 25 minutes from the cancel, past `_reconcile._PAIR_WINDOW`'s 60s.
-    #
-    # `first_event_utc` (the submit) is measured at median 0.107s / max 43.7s
-    # before the earliest fill, always inside that window -- and needs no fills
-    # loaded, which is what lets rows() below fetch orders and fills separately.
-    # ponytail: 43.7s of the 60s budget is the worst case seen; _PAIR_WINDOW is
-    # the knob to widen if a source develops more lag than that.
+    # Display time only -- pairing is by fill id (see _reconcile), never by time.
+    # `first_event_utc` (the submit) sits next to the first fill; `last_event_utc`
+    # is the last lifecycle event, which for a partly filled then cancelled order
+    # is the cancel (order 22|8: fill 19:50:31, cancel 20:15:00).
     last_event = _as_utc(o.last_event_utc)  # type: ignore[arg-type]
     ts = _as_utc(o.first_event_utc) or last_event  # type: ignore[arg-type]
     ref = _order_ref(o)
@@ -87,10 +84,21 @@ def _order_row(o: PcOrder) -> UnifiedExecutionRow:
         fee=o.total_fee_usd,  # type: ignore[arg-type]  # already positive, do not flip
         settlement_amt=o.modeled_cash_flow_after_fees_usd,  # type: ignore[arg-type]
         status=o.latest_status,  # 'Filled' | 'Canceled' — pass through
+        fee_currency="USD",  # total_fee_usd
     )
 
 
-def _trade_row(t: PcTrade) -> UnifiedExecutionRow:
+def _link_state(t: PcTrade, link: PcIbLink | None) -> tuple[str, str | None]:
+    """(link, fill_key) for one PC fill. Only a class-'pc' link with an IB tradeID pairs."""
+    cls = getattr(link.link_class, "value", link.link_class) if link else None
+    ib_trade_id = (link.ib_trade_id or "").strip() if link else ""
+    if cls == "pc" and ib_trade_id:
+        return "pc", f"{t.account_id}|{ib_trade_id}"
+    return ("pc_only" if cls == "pc_only" else "unlinked"), None
+
+
+def _trade_row(t: PcTrade, link: PcIbLink | None = None) -> UnifiedExecutionRow:
+    link_state, fill_key = _link_state(t, link)
     return UnifiedExecutionRow(
         system="PC",
         txn_type="execution",
@@ -115,6 +123,9 @@ def _trade_row(t: PcTrade) -> UnifiedExecutionRow:
         # 'Filled' | 'PartiallyFilled' — do NOT collapse to a 'Filled' literal;
         # PartiallyFilled is the only signal that a fill was cancelled mid-way.
         status=t.fill_status,
+        fill_key=fill_key,
+        link=link_state,
+        fee_currency="USD",  # fee_usd
     )
 
 
@@ -123,6 +134,8 @@ class PcSource:
 
     def __init__(self, db: Session) -> None:
         self._db = db
+        # Fixed degradation messages from the last rows() call; build_view surfaces them.
+        self.warnings: list[str] = []
 
     def days(self) -> list[date]:
         # ponytail: NOT folding the ET-date conversion into SQL (e.g. MySQL
@@ -156,6 +169,7 @@ class PcSource:
         return sorted(trade_days | order_days, reverse=True)
 
     def rows(self, day: date) -> list[UnifiedExecutionRow]:
+        self.warnings = []
         # pc_orders has no stored trade_date column -- it's derived from
         # last_event_utc -- so filter on a UTC half-open range for the ET day.
         # Both endpoints go through et_to_utc independently (not lo + 24h)
@@ -182,22 +196,36 @@ class PcSource:
         # which day the fill itself is stamped, and keying this way is what
         # removes the need for a second, orphan-reconciliation pass.
         keys = [(o.source_run_id, o.lean_order_id) for o in day_orders]
-        trades = (
-            self._db.execute(
-                select(PcTrade)
-                .where(tuple_(PcTrade.source_run_id, PcTrade.lean_order_id).in_(keys))
-                .order_by(PcTrade.executed_at_utc, PcTrade.source_event_id)
-            )
-            .scalars()
-            .all()
-        )
-        fills_by_group: dict[str, list[PcTrade]] = {}
-        for t in trades:
-            fills_by_group.setdefault(f"{t.source_run_id}|{t.lean_order_id}", []).append(t)
+        in_day = tuple_(PcTrade.source_run_id, PcTrade.lean_order_id).in_(keys)
+        order_by = (PcTrade.executed_at_utc, PcTrade.source_event_id)
+        try:
+            # Same outer join as pc_records.pc_fills. SAVEPOINT so a missing
+            # pc_ib_links table (migration 0060 not applied) cannot poison the session.
+            with self._db.begin_nested():
+                pairs = list(
+                    self._db.execute(
+                        select(PcTrade, PcIbLink)
+                        .outerjoin(PcIbLink, PcIbLink.source_event_id == PcTrade.source_event_id)
+                        .where(in_day)
+                        .order_by(*order_by)
+                    )
+                )
+        except (ProgrammingError, OperationalError):
+            logger.exception("pc_ib_links unavailable; treating every PC fill as unlinked")
+            self.warnings.append("PC: pc_ib_links unavailable; fills treated as unlinked")
+            pairs = [
+                (t, None)
+                for t in self._db.execute(select(PcTrade).where(in_day).order_by(*order_by))
+                .scalars()
+                .all()
+            ]
+        fills_by_group: dict[str, list[tuple[PcTrade, PcIbLink | None]]] = {}
+        for t, link in pairs:
+            fills_by_group.setdefault(f"{t.source_run_id}|{t.lean_order_id}", []).append((t, link))
 
         out: list[UnifiedExecutionRow] = []
         for o in day_orders:
             out.append(_order_row(o))
-            for t in fills_by_group.get(_order_ref(o), []):
-                out.append(_trade_row(t))
+            for t, link in fills_by_group.get(_order_ref(o), []):
+                out.append(_trade_row(t, link))
         return out

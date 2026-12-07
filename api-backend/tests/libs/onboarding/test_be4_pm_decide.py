@@ -21,9 +21,8 @@ from app.libs.onboarding.schemas import RedemptionDecisionReq
 from app.libs.onboarding.service import OnboardingService
 from app.models.onboarding import AllotRdmpKind, AllotRdmpStatus
 from app.models.pm import ClientSubscription
-from app.models.post_trade_allocation import ClientPortfolio
 
-from tests.libs.onboarding.conftest import make_client, make_model, make_portfolio, make_subscription
+from tests.libs.onboarding.conftest import make_client, make_model, make_subscription
 
 
 def _make_redemption_row(svc, *, client, model, multiplier, status):
@@ -46,7 +45,6 @@ def test_reject_on_awaiting_pm_sets_terminal_fields_and_leaves_state_untouched(s
     client = make_client(session)
     model = make_model(session, model_size=Decimal("1"))
     make_subscription(session, client, model, multiplier=Decimal("10"))
-    make_portfolio(session, client, cash_deposit=Decimal("100"), amount_in_trade=Decimal("50"))
 
     svc = OnboardingService(session)
     row = _make_redemption_row(
@@ -66,9 +64,6 @@ def test_reject_on_awaiting_pm_sets_terminal_fields_and_leaves_state_untouched(s
 
     sub = session.get(ClientSubscription, (client.id, model.id))
     assert sub.multiplier == Decimal("10")
-    portfolio = session.get(ClientPortfolio, client.id)
-    assert portfolio.cash_deposit == Decimal("100")
-    assert portfolio.amount_in_trade == Decimal("50")
 
 
 # --- Positive: approve, partial redemption ----------------------------------------------
@@ -100,7 +95,6 @@ def test_approve_fully_closing_subscription_sets_multiplier_to_zero(session):
     client = make_client(session)
     model = make_model(session, model_size=Decimal("1"))
     make_subscription(session, client, model, multiplier=Decimal("3"))
-    make_portfolio(session, client, amount_in_trade=Decimal("3"), previous_amount_in_trade=Decimal("3"))
 
     svc = OnboardingService(session)
     row = _make_redemption_row(
@@ -125,7 +119,6 @@ def test_decide_on_awaiting_co_row_raises_409(session):
     client = make_client(session)
     model = make_model(session, model_size=Decimal("1"))
     make_subscription(session, client, model, multiplier=Decimal("10"))
-    make_portfolio(session, client)
 
     svc = OnboardingService(session)
     row = _make_redemption_row(
@@ -143,7 +136,6 @@ def test_decide_on_already_terminal_row_raises_409(session, status):
     client = make_client(session)
     model = make_model(session, model_size=Decimal("1"))
     make_subscription(session, client, model, multiplier=Decimal("10"))
-    make_portfolio(session, client)
 
     svc = OnboardingService(session)
     row = _make_redemption_row(svc, client=client, model=model, multiplier=Decimal("3"), status=status)
@@ -158,7 +150,6 @@ def test_reject_without_reason_raises_422(session):
     client = make_client(session)
     model = make_model(session, model_size=Decimal("1"))
     make_subscription(session, client, model, multiplier=Decimal("10"))
-    make_portfolio(session, client)
 
     svc = OnboardingService(session)
     row = _make_redemption_row(
@@ -179,7 +170,6 @@ def test_terminal_approval_resnapshots_agg_at_moment_of_real_effect(session):
     client_a = make_client(session, name="Client A")
     client_b = make_client(session, name="Client B")
     make_subscription(session, client_a, model, multiplier=Decimal("10"))
-    make_portfolio(session, client_a)
 
     svc = OnboardingService(session)
     row = _make_redemption_row(

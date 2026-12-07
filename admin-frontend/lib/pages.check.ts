@@ -29,6 +29,7 @@ const MATRIX_PAGES_FIXTURE: MatrixOut["pages"] = [
   { page_id: "mobo.post-trade-allocation", group: "Trade Management", label: "Post-Trade Allocation", path: "/mobo/post-trade-allocation" },
   { page_id: "pm.model-management", group: "System", label: "Model Management", path: "/pm/model-management" },
   { page_id: "pm.allocation-matrix", group: "Trade Management", label: "Allocation Matrix", path: "/pm/allocation-matrix" },
+  { page_id: "pm.allocation-report", group: "Trade Management", label: "Allocation Report", path: "/pm/allocation-report" },
   { page_id: "pm.allotment-redemption", group: "Client Management", label: "Allotment & Redemption", path: "/pm/allotment-redemption" },
   { page_id: "compliance.overview", group: "Other", label: "Compliance Overview", path: "/compliance/overview" },
   { page_id: "compliance.review", group: "Compliance", label: "Compliance Review", path: "/compliance/review" },

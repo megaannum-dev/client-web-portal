@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Callable
 from fastapi import HTTPException, status
 
 from app.core.flex_query import FlexUnavailable, get_fetcher
-from app.libs.reconciliation._reconcile import reconcile
+from app.libs.reconciliation._reconcile import pair_fills, reconcile
 from app.libs.reconciliation._tree import build_trades
 from app.libs.reconciliation.sources import SourceUnavailable
 from app.libs.reconciliation.sources._transform import asset_class
@@ -106,6 +106,8 @@ def build_view(
                 continue
             try:
                 rows.extend(source.rows(resolved_day))
+                # optional degradation channel (PcSource: pc_ib_links missing)
+                warnings.extend(getattr(source, "warnings", ()))
             except (SourceUnavailable, FlexUnavailable):
                 logger.exception("Reconciliation source %s unavailable (rows)", name)
                 warnings.append(f"{name}: source unavailable")
@@ -123,6 +125,7 @@ def build_view(
     # one place a new vendor dialect needs a line added.
     for r in rows:
         r.asset_cat, r.sub_cat = asset_class(r.asset_cat, r.sub_cat)
+    pair_fills(rows)
     trades = build_trades(rows)
 
     # Reconcile only against sources that both loaded AND cover this day. A degraded
@@ -134,6 +137,11 @@ def build_view(
         if name not in failed and resolved_day in days_by_source.get(name, ())
     }
     recon = reconcile(trades, covered)
+    if recon.unlinked_pc_rows:
+        warnings.append(
+            f"PC: {len(recon.unlinked_pc_rows)} fills not linked to IB "
+            "(pc_ib_links missing or pc_only)"
+        )
 
     return UnifiedExecutionsViewOut(
         day=resolved_day, days=days, trades=trades, warnings=warnings, recon=recon

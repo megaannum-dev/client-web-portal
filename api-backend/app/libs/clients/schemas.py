@@ -5,14 +5,17 @@ from decimal import Decimal
 
 from pydantic import BaseModel, EmailStr
 
+from app.libs.onboarding.schemas import BookAccount
+
 
 class SubscriptionOut(BaseModel):
     """One client_subscriptions row joined to its model. status is the raw
-    ModelStatus value ("live" | "draft") — the frontend maps it to a label."""
+    ModelStatus value ("live" | "draft") — the frontend maps it to a label.
+    `accounts` is every stored IB account for this pair, ordered dt, pt, inb."""
 
     model: str
     status: str
-    client_ib: str | None  # client_ib_accounts.ib_account for (this client, this model)
+    accounts: list[BookAccount] = []
 
 
 class ClientListItemOut(BaseModel):
@@ -44,10 +47,11 @@ class ClientListItemOut(BaseModel):
     relationship_notes: str | None = None
     assigned_rm_uid: str | None = None  # raw room-member uids, for the Client Room composer
     asst_rm_uid: str | None = None
+    client_ref: str | None = None  # client_profiles.client_ref, read-only contract id ("C-XXXXXXXX")
     subscriptions: list[SubscriptionOut] = []  # only populated on the single-client route
 
-    cash_deposit: Decimal | None = None
-    amount_in_trade: Decimal | None = None
+    initial_capital: Decimal | None = None  # latest allocation snapshot, sum capital_usd
+    net_amount_value: Decimal | None = None  # latest allocation snapshot, sum account_value_usd
 
 
 class ClientListOut(BaseModel):

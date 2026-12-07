@@ -17,10 +17,18 @@ import asyncio
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
+import pytest
+
 from app.core import ib_ingest, storage
 from app.libs.post_trade_allocation import scheduler as sched
 
 _TZ = ZoneInfo("America/New_York")
+
+
+@pytest.fixture(autouse=True)
+def _no_activity_ingest(monkeypatch):
+    # These tests pin the trade-confirm flow; the activity pass has its own tests.
+    monkeypatch.setattr(sched, "ALLOCATION_INGEST_ENABLED", False)
 
 
 def _at(y, m, d, hh, mm):
@@ -68,6 +76,31 @@ def test_should_fire_true_on_drift_past_target_minute(monkeypatch):
     monkeypatch.setattr(sched, "_TARGET_M", 0)
     monkeypatch.setattr(sched, "PTA_SCHEDULER_DAYS", {"WED"})
     assert sched._should_fire(_at(2026, 6, 3, 19, 1), None) is True
+
+
+def test_should_fire_false_on_et_weekend_even_if_that_day_is_enabled(monkeypatch):
+    monkeypatch.setattr(sched, "_TARGET_H", 18)
+    monkeypatch.setattr(sched, "_TARGET_M", 0)
+    monkeypatch.setattr(sched, "PTA_SCHEDULER_DAYS", {"MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"})
+    assert sched._should_fire(_at(2026, 6, 6, 18, 0), None) is False
+    assert sched._should_fire(_at(2026, 6, 7, 18, 0), None) is False
+
+
+def test_should_fire_false_on_us_holiday_even_on_an_enabled_weekday(monkeypatch):
+    monkeypatch.setattr(sched, "_TARGET_H", 18)
+    monkeypatch.setattr(sched, "_TARGET_M", 0)
+    monkeypatch.setattr(sched, "PTA_SCHEDULER_DAYS", {"THU", "FRI"})
+    # 2026-01-01 is a Thursday and a US holiday.
+    assert sched._should_fire(_at(2026, 1, 1, 18, 0), None) is False
+
+
+def test_should_fire_uses_the_eastern_date_when_the_clock_zone_differs(monkeypatch):
+    monkeypatch.setattr(sched, "_TARGET_H", 18)
+    monkeypatch.setattr(sched, "_TARGET_M", 0)
+    monkeypatch.setattr(sched, "PTA_SCHEDULER_DAYS", {"FRI"})
+    # Friday 22:00 Pacific is already Saturday in New York, so the ET date blocks it.
+    pacific = datetime(2026, 1, 2, 22, 0, tzinfo=ZoneInfo("America/Los_Angeles"))
+    assert sched._should_fire(pacific, None) is False
 
 
 # --- Unit 10 (rework): _ingest_days gap fill ---------------------------------
@@ -127,10 +160,10 @@ def test_ingest_days_does_not_refetch_archived_empty_statements(monkeypatch):
     assert sched._ingest_days(date(2026, 9, 24)) == [date(2026, 9, 24)]
 
 
-def test_ingest_days_refetches_failed_run_dates_missing_from_archive(monkeypatch):
-    """A FAILED PTA run means its statement was missing: re-fetch it, however
-    far behind the newest archived day. A FAILED date whose file is already
-    there is skipped -- the allocation run retries it without a fetch."""
+def test_ingest_days_refetches_missing_document_days_missing_from_archive(monkeypatch):
+    """A trading day with no PTA document and no statement file is re-fetched,
+    however far behind the newest archived day. One whose file is already
+    there is skipped -- the document run retries it without a fetch."""
     _fake_archive(monkeypatch, [date(2026, 9, 1), date(2026, 9, 22)])
     failed = {date(2025, 9, 23), date(2026, 8, 20), date(2026, 9, 1)}  # 2025-09-23: >1y, skipped
     assert sched._ingest_days(date(2026, 9, 24), failed) == [
@@ -272,6 +305,7 @@ def test_run_scheduled_skips_allocation_run_when_disabled(monkeypatch):
     start_scheduler's loop-level gate."""
     monkeypatch.setattr(sched, "IB_INGEST_ENABLED", True)
     monkeypatch.setattr(sched, "PTA_SCHEDULER_ENABLED", False)
+    monkeypatch.setattr(sched, "IB_DIFFERENCE_ENABLED", False)
 
     calls = []
 

@@ -1,0 +1,188 @@
+"""CRM contract checker shared by every document type: the JSON Schema file judges structure, code judges the cross-field rules.
+
+Ported from the kit's check_records.py / crmfile.py (v1.2). Field definitions live ONLY in the schema files under
+`app/core/schemas/`; nothing here lists fields. A document type registers its `Format` into `FORMATS`.
+Hashing comes from `app.core.signing`; signature / key verification is not done here (a later unit).
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable
+
+import jsonschema
+
+from app.core.signing import body_sha256
+
+MAX_LINES = 10_000                      # fills in one document
+SCHEMA_DIR = Path(__file__).parent / "schemas"
+SKIPPED_WHEN_UNSIGNED = frozenset({"document.integrity.key_id", "document.integrity.signature"})
+
+# ponytail: the list ends 2027; extend us_holiday.json each year or 2028 days pass as trading days
+US_HOLIDAYS: frozenset[dt.date] = frozenset(
+    dt.date.fromisoformat(d)
+    for d in json.loads((SCHEMA_DIR / "us_holiday.json").read_text(encoding="utf-8"))
+)
+
+
+@dataclass(frozen=True)
+class Issue:
+    code: str
+    path: str
+    message: str
+
+    def as_dict(self) -> dict:
+        return {"code": self.code, "path": self.path, "message": self.message}
+
+
+@dataclass
+class Context:
+    fa_master: str | None = None
+    accounts: set | None = None                 # sub-accounts under the master; None skips that warning
+    holidays: frozenset = US_HOLIDAYS
+    today: dt.date | None = None                # the New York date; each format's date_rule decides what to do with it
+    previous: dict | None = None                # the last accepted document for the trade date
+    known_differences: dict | None = None       # difference_id -> (trade_date, ib_account, kind) already sent; ib_difference rule difference.id_changed
+
+
+# ---- hashing (the bytes the CRM signs): canonical_body / body_sha256 come from app.core.signing --------------------
+
+# ---- format checkers for the schema's "format" keywords (non-strings are the schema's `type` rule's business) ------
+
+def _is_date(v) -> bool:
+    if not isinstance(v, str):
+        return True
+    try:
+        dt.date.fromisoformat(v)
+    except ValueError:
+        return False
+    return re.fullmatch(r"\d{4}-\d{2}-\d{2}", v) is not None
+
+
+def _is_datetime(v) -> bool:
+    if not isinstance(v, str):
+        return True
+    try:
+        return dt.datetime.fromisoformat(v).tzinfo is not None
+    except ValueError:
+        return False
+
+
+_UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+
+_FC = jsonschema.FormatChecker()
+_FC.checks("date")(_is_date)
+_FC.checks("date-time")(_is_datetime)
+_FC.checks("uuid")(lambda v: not isinstance(v, str) or _UUID_RE.match(v) is not None)
+
+
+# ---- cross-field rules (kit _instrument; each format's own rules live with it) -------------------------------------
+
+Add = Callable[[str, str, str], None]
+
+
+def _instrument(inst: dict | None, where: str, err: Add) -> None:
+    if not inst:
+        return
+    if inst["asset_category"] in ("OPT", "FOP"):
+        missing = [k for k in ("expiry", "strike", "right") if k not in inst]
+        if missing:
+            err("instrument.incomplete", where, f"an option needs {', '.join(missing)}")
+    if inst["asset_category"] == "FUT" and "expiry" not in inst:
+        err("instrument.incomplete", where, "a future needs its expiry")
+
+
+# ---- the formats PC accepts ----------------------------------------------------------------------------------------
+
+def refuse_after_today(day: dt.date, doc: dict, ctx: Context, err: Add) -> None:
+    if ctx.today and day > ctx.today:
+        err("date.after_today", "document.trade_date", f"{doc['trade_date']} is after today ({ctx.today})")
+
+
+@dataclass
+class Format:
+    schema_file: str
+    rules: Callable
+    date_rule: Callable = refuse_after_today        # (day, doc, ctx, err); a format may refuse the other side of today
+    _schema: dict | None = field(default=None, repr=False)
+
+    @property
+    def schema(self) -> dict:
+        if self._schema is None:        # read the file once
+            self._schema = json.loads((SCHEMA_DIR / self.schema_file).read_text(encoding="utf-8"))
+        return self._schema
+
+
+FORMATS: dict[tuple[str, str], Format] = {}     # each document module registers its own (e.g. libs/post_trade_allocation/contract.py)
+
+
+# ---- structural check, driven by the schema file -------------------------------------------------------------------
+
+def _path(parts) -> str:
+    out = "document"
+    for p in parts:
+        out += f"[{p}]" if isinstance(p, int) else f".{p}"
+    return out
+
+
+def _structural(doc: dict, schema: dict) -> list[Issue]:
+    out: list[Issue] = []
+    validator = jsonschema.Draft202012Validator(schema, format_checker=_FC)
+    for e in sorted(validator.iter_errors(doc), key=lambda e: _path(e.absolute_path)):
+        where = _path(e.absolute_path)
+        if e.validator == "required":
+            key = e.message.split("'")[1]       # "'key' is a required property"
+            out.append(Issue("field.missing", f"{where}.{key}", "required field is missing"))
+        elif e.validator == "additionalProperties":
+            for key in sorted(set(e.instance) - set(e.schema.get("properties", {}))):
+                out.append(Issue("field.unknown", f"{where}.{key}", "not a field of this format"))
+        elif e.validator == "type":
+            out.append(Issue("field.type", where, f"must be of type {e.validator_value}"))
+        else:       # never echo the value (FORMAT-records section 2)
+            out.append(Issue("field.value", where, f"fails the schema's {e.validator} rule"))
+    return out
+
+
+def check_issues(doc, ctx: Context, *, signed: bool) -> tuple[list[Issue], list[Issue]]:
+    """(errors, warnings) for one document. `signed=False` skips the missing key_id / signature errors."""
+    errors: list[Issue] = []
+    warnings: list[Issue] = []
+    err: Add = lambda code, path, msg: errors.append(Issue(code, path, msg))        # noqa: E731
+    warn: Add = lambda code, path, msg: warnings.append(Issue(code, path, msg))     # noqa: E731
+    if not isinstance(doc, dict):
+        return [Issue("field.type", "document", "must be a JSON object")], warnings
+    kind, version = doc.get("report_type"), doc.get("schema_version")
+    kinds = sorted({k for k, _ in FORMATS})
+    if kind not in kinds:
+        return [Issue("type.not_this_table", "document.report_type", f"one of {kinds}")], warnings
+    fmt = FORMATS.get((kind, version)) if isinstance(version, str) else None
+    if fmt is None:
+        versions = sorted(v for k, v in FORMATS if k == kind)
+        return [Issue("version.not_accepted", "document.schema_version",
+                      f"this {kind} version is not accepted; PC accepts {versions}")], warnings
+    fills = doc.get("fills") or doc.get("differences")
+    if isinstance(fills, list) and len(fills) > MAX_LINES:
+        return [Issue("size.too_large", "document", f"{len(fills):,} lines; at most {MAX_LINES:,} in one document")], warnings
+    errors.extend(i for i in _structural(doc, fmt.schema)
+                  if signed or i.code != "field.missing" or i.path not in SKIPPED_WHEN_UNSIGNED)
+    integrity = doc.get("integrity")
+    if isinstance(integrity, dict) and isinstance(integrity.get("body_sha256"), str) \
+            and integrity["body_sha256"] != body_sha256(doc):
+        err("integrity.hash", "document.integrity.body_sha256", "does not match the document body")
+    if any(i.code.startswith("field.") for i in errors):
+        return errors, warnings
+    day = dt.date.fromisoformat(doc["trade_date"])
+    if day.weekday() >= 5 or day in ctx.holidays:
+        err("date.not_trading_day", "document.trade_date", f"{doc['trade_date']} is not a US trading day")
+    fmt.date_rule(day, doc, ctx, err)
+    if ctx.fa_master and doc["fa_master"] != ctx.fa_master:
+        err("master.other", "document.fa_master", "not our master account")
+    fmt.rules(doc, ctx, err, warn)
+    return errors, warnings
+
+
+def status_of(errors, warnings) -> str:
+    return "rejected" if errors else "accepted_with_warnings" if warnings else "accepted"

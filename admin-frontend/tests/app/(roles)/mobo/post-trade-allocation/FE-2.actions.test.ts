@@ -6,11 +6,10 @@ vi.mock("@/server/mobo", async (importOriginal) => ({
     ...(await importOriginal<typeof import("@/server/mobo")>()),
   getPostTradeAllocation: vi.fn(),
   getPostTradeAllocationRuns: vi.fn(),
-  runPostTradeAllocation: vi.fn(),
 }));
 
 import * as serverMobo from "@/server/mobo";
-import { getRuns, getView, runSync } from "@/app/(roles)/mobo/post-trade-allocation/actions";
+import { getRuns, getView } from "@/app/(roles)/mobo/post-trade-allocation/actions";
 
 describe("FE-2 server-action wrappers", () => {
   beforeEach(() => vi.clearAllMocks());
@@ -35,13 +34,5 @@ describe("FE-2 server-action wrappers", () => {
     const result = await getRuns();
     expect(serverMobo.getPostTradeAllocationRuns).toHaveBeenCalled();
     expect(result).toBe(dto);
-  });
-
-  it("runSync() calls runPostTradeAllocation() and passes a failure result through untouched", async () => {
-    const err = { success: false, error: "boom", code: "NETWORK_ERROR" };
-    vi.mocked(serverMobo.runPostTradeAllocation).mockResolvedValue(err as never);
-    const result = await runSync();
-    expect(serverMobo.runPostTradeAllocation).toHaveBeenCalled();
-    expect(result).toBe(err);
   });
 });

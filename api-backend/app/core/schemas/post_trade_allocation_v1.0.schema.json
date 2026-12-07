@@ -1,0 +1,316 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "post_trade_allocation_v1.0.schema.json",
+  "title": "post_trade_allocation v1.0",
+  "description": "The CRM's booking of every line of a trade date to the client accounts",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "description": "This document's format version",
+      "type": "string",
+      "const": "1.0"
+    },
+    "report_type": {
+      "description": "The document type",
+      "type": "string",
+      "const": "post_trade_allocation"
+    },
+    "report_id": {
+      "description": "A new lower-case UUID for every document",
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "format": "uuid"
+    },
+    "trade_date": {
+      "description": "The US trade date booked (the row's trade_date)",
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+      "format": "date"
+    },
+    "as_of": {
+      "description": "When the CRM made it, with its UTC offset; inside the signing key's life",
+      "type": "string",
+      "format": "date-time"
+    },
+    "fa_master": {
+      "description": "The IB master account",
+      "type": "string",
+      "maxLength": 16
+    },
+    "prepared_by": {
+      "description": "The person or system that made it (a staff or system id)",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._-]{2,40}$"
+    },
+    "source": {
+      "description": "The IB report the CRM worked from",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ib_report_kind": {
+          "description": "flex_activity (an Activity Flex Query) or flex_trade_confirmation (a Trade Confirmation Flex Query); both carry the IB ids below",
+          "type": "string",
+          "enum": [
+            "flex_activity",
+            "flex_trade_confirmation"
+          ]
+        },
+        "ib_report_date": {
+          "description": "The report's date",
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "format": "date"
+        }
+      },
+      "required": [
+        "ib_report_kind",
+        "ib_report_date"
+      ]
+    },
+    "version": {
+      "description": "1 for the first booking of the trade date, then higher for each correction; the row's version",
+      "type": "integer",
+      "minimum": 1
+    },
+    "supersedes": {
+      "description": "The report_id of the CRM's previous version; null for version 1",
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "format": "uuid"
+    },
+    "complete": {
+      "description": "true once booked from IB's final report for the day; false if provisional",
+      "type": "boolean"
+    },
+    "fill_count": {
+      "description": "How many lines are listed (0 on a day with none)",
+      "type": "integer",
+      "minimum": 0
+    },
+    "fills": {
+      "description": "Every line of the day, complete each time: a version restates the day, never a delta",
+      "type": "array",
+      "items": {
+        "description": "One line of IB's report for one account",
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "line_type": {
+            "description": "execution, or an expiration, exercise or assignment IB booked",
+            "type": "string",
+            "enum": [
+              "execution",
+              "expiration",
+              "exercise",
+              "assignment"
+            ]
+          },
+          "ib_trade_id": {
+            "description": "IB's TradeID for this account's line; unique per account in the document",
+            "type": "string",
+            "pattern": "^[A-Za-z0-9._:-]{1,64}$"
+          },
+          "ib_exec_id": {
+            "description": "IB's IBExecID; required for an execution, null otherwise",
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[A-Za-z0-9._:-]{1,64}$"
+          },
+          "ib_order_id": {
+            "description": "IB's IBOrderID (the same on the block and every allocation); recommended",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1
+          },
+          "order_ref": {
+            "description": "PC's order reference as IB carries it (OrderReference); null if none",
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[A-Za-z0-9._:-]{1,64}$"
+          },
+          "ib_account": {
+            "description": "The client sub-account",
+            "type": "string",
+            "pattern": "^(U|DU|F|DF)[0-9]{5,9}$"
+          },
+          "ib_trade_date": {
+            "description": "IB's TradeDate for the line; the document's trade_date",
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+            "format": "date"
+          },
+          "executed_at": {
+            "description": "Execution time with its UTC offset; null for an expiration, exercise or assignment",
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "side": {
+            "description": "BUY or SELL",
+            "type": "string",
+            "enum": [
+              "BUY",
+              "SELL"
+            ]
+          },
+          "quantity": {
+            "description": "Shares or contracts, above 0 (side gives the direction)",
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "price": {
+            "description": "IB's price: per share for stock, the premium per share for options (multiplier gives the contract size); above 0 for an execution, 0 allowed otherwise",
+            "type": "number",
+            "minimum": 0
+          },
+          "ib_commission": {
+            "description": "IB's IBCommission for the line, copied as IB reports it (a charge is negative)",
+            "type": "number"
+          },
+          "ib_commission_currency": {
+            "description": "IB's IBCommissionCurrency",
+            "type": "string",
+            "pattern": "^[A-Z]{3}$"
+          },
+          "instrument": {
+            "description": "The contract as IB reports it",
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "ib_conid": {
+                "description": "IB's contract id (Conid): the contract's identity",
+                "type": "integer",
+                "minimum": 1
+              },
+              "asset_category": {
+                "description": "IB's AssetCategory",
+                "type": "string",
+                "enum": [
+                  "STK",
+                  "OPT",
+                  "FUT",
+                  "FOP"
+                ]
+              },
+              "symbol": {
+                "description": "IB's Symbol (the underlying for options)",
+                "type": "string",
+                "pattern": "^[A-Z0-9][A-Z0-9./ -]{0,23}$"
+              },
+              "trading_class": {
+                "description": "IB's TradingClass (SPX or SPXW, say), for people reading it",
+                "type": "string",
+                "pattern": "^[A-Z0-9 .-]{1,16}$"
+              },
+              "currency": {
+                "description": "ISO currency the price is in",
+                "type": "string",
+                "pattern": "^[A-Z]{3}$"
+              },
+              "multiplier": {
+                "description": "IB's Multiplier (1 for stock, 100 for most options)",
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "expiry": {
+                "description": "Expiry, for options and futures",
+                "type": "string",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                "format": "date"
+              },
+              "strike": {
+                "description": "Strike, for options",
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "right": {
+                "description": "C or P, for options",
+                "type": "string",
+                "enum": [
+                  "C",
+                  "P"
+                ]
+              }
+            },
+            "required": [
+              "ib_conid",
+              "asset_category",
+              "symbol",
+              "currency",
+              "multiplier"
+            ]
+          }
+        },
+        "required": [
+          "line_type",
+          "ib_trade_id",
+          "ib_exec_id",
+          "order_ref",
+          "ib_account",
+          "ib_trade_date",
+          "executed_at",
+          "side",
+          "quantity",
+          "price",
+          "ib_commission",
+          "ib_commission_currency",
+          "instrument"
+        ]
+      }
+    },
+    "integrity": {
+      "description": "Body SHA-256, key id and Ed25519 signature, exactly as in FORMAT.md",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "body_sha256": {
+          "description": "SHA-256 of the canonical body, hex",
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "key_id": {
+          "description": "The id of the CRM key that signed it",
+          "type": "string",
+          "maxLength": 64
+        },
+        "signature": {
+          "description": "Base64 Ed25519 signature over the canonical body",
+          "type": "string"
+        }
+      },
+      "required": [
+        "body_sha256",
+        "key_id",
+        "signature"
+      ]
+    }
+  },
+  "required": [
+    "schema_version",
+    "report_type",
+    "report_id",
+    "trade_date",
+    "as_of",
+    "fa_master",
+    "prepared_by",
+    "source",
+    "version",
+    "supersedes",
+    "complete",
+    "fill_count",
+    "fills",
+    "integrity"
+  ]
+}

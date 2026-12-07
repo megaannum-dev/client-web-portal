@@ -1,3 +1,4 @@
+from datetime import time
 from functools import lru_cache
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -30,9 +31,12 @@ class Settings(BaseSettings):
     storage_root_ib_flex: str | None = None  # default: {storage_root}/ib_flex
     storage_root_ic_notes: str | None = None  # default: {storage_root}/ic_notes
     storage_root_sop: str | None = None  # default: {storage_root}/sop
+    storage_root_signing_keys: str | None = None  # default: {storage_root}/signing_keys
 
-    # Post-trade allocation — orders with no model name are attributed to this model
-    pta_default_model_name: str = "Zero"
+    # Override for the CRM document-signing key id (a subdir of the signing_keys bucket).
+    # Unset = the newest key in that bucket signs, and startup creates one if there is none
+    # (see app/core/signing.py). get_settings is cached, so a change needs a restart.
+    crm_signing_key_id: str | None = None
 
     # Newest trading day the allocation scan may reach, as YYYYMMDD. Left
     # unset it resolves to the newest day the IB flex archive holds records
@@ -40,10 +44,6 @@ class Settings(BaseSettings):
     # Set it to pin the scan (e.g. to bootstrap an empty archive). Resolved
     # once per run() and never re-read, so it cannot drift mid-scan.
     pta_anchor_date: str | None = None
-
-    # IBKR portfolio balance API — replaces the writer-less client_portfolios_* tables
-    portfolio_api_url: str | None = "http://192.168.0.155:8000" 
-    portfolio_api_timeout_seconds: float = 5.0
 
     # Bootstrap CLI — pre-seeded Super Admin (BE-20)
     bootstrap_admin_email: str | None = None
@@ -53,7 +53,16 @@ class Settings(BaseSettings):
     ib_flex_transport: str = "stored"  # "stored" (read Bucket.IB_FLEX) | "live" (Flex Web Service)
     ib_flex_token: str | None = None
     ib_flex_query_id: str | None = None
+    ib_flex_activity_query_id: str | None = None  # Activity Flex ("AF"); same token
     ib_flex_cache_ttl_seconds: int = 900
+    # ET clock time after which today's Flex session may be ingested (HH:MM).
+    ib_after_market: time = time(18, 0)
+
+    # Master accounts and the client accounts configured under each.
+    # JSON object, for example {"F1234567": ["U1111111", "U2222222"]}.
+    # Empty dict means no masters are configured. get_settings is cached,
+    # so a change needs an API process restart.
+    ib_accounts: dict[str, list[str]] = {"F18869283": ["U18018569", "U17828576", "U15738525", "U17935787"]}
 
 
 # D-4: roles in this set see every client_profiles row, unfiltered. Only ADMIN is

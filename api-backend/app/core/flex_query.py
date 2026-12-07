@@ -220,7 +220,9 @@ def _cached_flex_report(  # type: ignore[no-untyped-def]
     return _download_flex_report(flex_report_cls, token, query_id, day, bucket)
 
 
-def download_day(day: date) -> object:  # -> ib_async.FlexReport, but ib_async is optional
+def download_day(
+    day: date, query_id_setting: str = "ib_flex_query_id"
+) -> object:  # -> ib_async.FlexReport, but ib_async is optional
     """Fetch the raw Flex report for exactly one day (`FlexReport.data` holds
     the raw response bytes). Used by the scheduled ingest job, which stores
     that raw payload verbatim -- see app.core.ib_ingest.ingest_day.
@@ -237,10 +239,11 @@ def download_day(day: date) -> object:  # -> ib_async.FlexReport, but ib_async i
     skipping the `lru_cache` wrapper -- to guarantee a fresh download.
     """
     settings = get_settings()
-    token, query_id = settings.ib_flex_token, settings.ib_flex_query_id
+    # query_id_setting lets the Activity Flex (ib_flex_activity_query_id) reuse this path.
+    token, query_id = settings.ib_flex_token, getattr(settings, query_id_setting)
     if not token or not query_id:
         raise FlexUnavailable(
-            "ib_flex_token/ib_flex_query_id are not configured — Flex Web Service unavailable"
+            f"ib_flex_token/{query_id_setting} are not configured — Flex Web Service unavailable"
         )
     try:
         from ib_async import FlexReport  # lazy: keep ib_async off the default stored path

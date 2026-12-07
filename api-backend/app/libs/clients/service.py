@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import uuid
+from decimal import Decimal
 
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
@@ -9,6 +10,7 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings
 from app.core.security import set_portal_claims
 from app.libs import client_ib_accounts
+from app.libs.allocation_report.client_money import client_accounts, latest_doc, sums
 from app.libs.clients.repository import ClientRepository, ClientRow
 from app.libs.clients.schemas import (
     ClientIbAccountOut,
@@ -108,12 +110,15 @@ class ClientService:
         dto = self._to_dto(row)
         subs = self.repo.list_subscriptions(client_id)
         dto.subscriptions = [
-            SubscriptionOut(model=s.model, status=s.status, client_ib=s.client_ib) for s in subs
+            SubscriptionOut(model=s.model, status=s.status, accounts=s.accounts) for s in subs
         ]
-        portfolio = self.repo.get_portfolio(client_id)
-        if portfolio is not None:
-            dto.cash_deposit = portfolio.cash_deposit
-            dto.amount_in_trade = portfolio.amount_in_trade
+        doc = latest_doc(self.repo.db)
+        if doc is not None:
+            accounts = client_accounts(self.repo.db, client_id)
+            if accounts & {a["ib_account"] for a in doc["accounts"]}:
+                capital, value, _ = sums(doc, accounts)
+                dto.initial_capital = Decimal(str(capital))
+                dto.net_amount_value = Decimal(str(value))
         return dto
 
     def update_profile(
@@ -157,7 +162,11 @@ class ClientService:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Model not found")
 
         row = client_ib_accounts.reassign(
-            self.repo.db, user_id=client_id, model_id=model_id, account=account_id
+            self.repo.db,
+            user_id=client_id,
+            model_id=model_id,
+            book="dt",
+            account=account_id,
         )
         stored = row.ib_account  # read before commit expires the instance
         self.repo.db.commit()

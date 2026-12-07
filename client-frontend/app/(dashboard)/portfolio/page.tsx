@@ -44,9 +44,8 @@ import { RaiseTicketModal } from "@/components/ui/RaiseTicketModal";
 
 // ── Data ──────────────────────────────────────────────────────────────────────
 
-// Color cycle for per-model chart series; Cash and the synthetic "Total" bar/line get a fixed color.
+// Color cycle for per-model chart series; the synthetic "Total" bar gets a fixed color.
 const PALETTE = ["#06b6d4", "#6b7280", "#3b82f6", "#a855f7", "#f97316", "#10b981", "#ef4444", "#eab308"];
-const CASH_COLOR = "#d4b8a8";
 const TOTAL_COLOR = "#f97316";
 
 const currencyFmt = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 });
@@ -232,19 +231,17 @@ export default function PortfolioPage() {
   const { data: portfolio } = usePortfolio();
   const { data: history }   = usePortfolioHistory(6);
 
-  const donutData = [
-    ...(portfolio?.positions ?? []).map((p, i) => ({ name: p.model_name, value: p.amount, color: PALETTE[i % PALETTE.length] })),
-    { name: "Cash", value: portfolio?.cash_deposit ?? 0, color: CASH_COLOR },
-  ];
+  const donutData = (portfolio?.positions ?? []).map((p, i) => ({ name: p.model_name, value: p.amount, color: PALETTE[i % PALETTE.length] }));
 
-  const modelKeys = history.length ? Object.keys(history[history.length - 1].per_model) : [];
+  // Union of model names across all points (months with no snapshot are omitted server-side).
+  const modelKeys = [...new Set(history.flatMap((h) => Object.keys(h.per_model)))];
   const lineData  = history.map((h) => ({ month: h.month, total: h.total, ...h.per_model }));
   const lineSeries = modelKeys.map((k, i) => ({ key: k, color: PALETTE[i % PALETTE.length] }));
   const LineTooltip = makeLineTooltip(lineSeries);
 
   const barData = modelKeys.map((k) => ({
     name: k,
-    value: history.length ? history[history.length - 1].per_model[k] - history[0].per_model[k] : 0,
+    value: history.length ? (history[history.length - 1].per_model[k] ?? 0) - (history[0].per_model[k] ?? 0) : 0,
   }));
   const totalBarValue = history.length ? history[history.length - 1].total - history[0].total : 0;
   const barChartData = [...barData, { name: "Total", value: totalBarValue }];
@@ -253,9 +250,6 @@ export default function PortfolioPage() {
 
   const modelLimitTotal = (portfolio?.positions ?? []).reduce((sum, p) => (p.model_limit != null ? sum + p.model_limit : sum), 0);
   const isPositiveChange = (portfolio?.change_amount ?? 0) >= 0;
-  const allocatedPct = portfolio && portfolio.total_value > 0
-    ? ((portfolio.total_value - portfolio.cash_deposit) / portfolio.total_value) * 100
-    : 0;
 
   // ── Historical requests — search + pagination ──────────────────────────────
   const [search,      setSearch]      = useState("");
@@ -304,27 +298,25 @@ export default function PortfolioPage() {
           <EyeToggle censored={censored} onToggle={() => setCensored((v) => !v)} />
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
           <StatCard
-            label={t("portfolio.total_value")}
-            value={mask(portfolio ? formatMoney(portfolio.total_value) : "—")}
+            label={t("portfolio.initial_capital")}
+            value={mask(portfolio?.initial_capital != null ? formatMoney(portfolio.initial_capital) : "—")}
           />
           <StatCard
-            label={t("portfolio.cash_balance")}
-            value={mask(portfolio ? formatMoney(portfolio.cash_deposit) : "—")}
-          />
-          <StatCard
-            label="Amount in Trade"
-            value={mask(portfolio ? formatMoney(portfolio.amount_in_trade) : "—")}
+            label={t("portfolio.net_amount_value")}
+            value={mask(portfolio?.net_amount_value != null ? formatMoney(portfolio.net_amount_value) : "—")}
             sub={
-              <span className={clsx("flex items-center gap-1.5 text-body-sm font-semibold", isPositiveChange ? "text-success" : "text-warning")}>
-                {isPositiveChange ? <TrendingUp size={14} strokeWidth={2} /> : <TrendingDown size={14} strokeWidth={2} />}
-                {portfolio ? formatMoney(portfolio.change_amount) : "—"}
-                {" "}
-                <span className="font-normal text-secondary">
-                  {portfolio?.change_pct != null ? `(${portfolio.change_pct >= 0 ? "+" : ""}${(portfolio.change_pct * 100).toFixed(1)}%)` : "—"}
+              portfolio?.change_amount != null ? (
+                <span className={clsx("flex items-center gap-1.5 text-body-sm font-semibold", isPositiveChange ? "text-success" : "text-warning")}>
+                  {isPositiveChange ? <TrendingUp size={14} strokeWidth={2} /> : <TrendingDown size={14} strokeWidth={2} />}
+                  {formatMoney(portfolio.change_amount)}
+                  {" "}
+                  <span className="font-normal text-secondary">
+                    {portfolio.change_pct != null ? `(${portfolio.change_pct >= 0 ? "+" : ""}${(portfolio.change_pct * 100).toFixed(1)}%)` : "—"}
+                  </span>
                 </span>
-              </span>
+              ) : undefined
             }
           />
           <StatCard
@@ -409,12 +401,6 @@ export default function PortfolioPage() {
                     {donutData.map((entry, i) => <Cell key={i} fill={entry.color} />)}
                   </Pie>
                 </PieChart>
-                <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-                  <div className="text-center">
-                    <p className="text-[18px] font-bold text-on-surface leading-tight">{`${allocatedPct.toFixed(0)}%`}</p>
-                    <p className="text-[9px] font-semibold text-secondary uppercase tracking-widest">{t("portfolio.allocated")}</p>
-                  </div>
-                </div>
               </div>
               <div className="w-full flex flex-col gap-2">
                 {donutData.map((entry) => (

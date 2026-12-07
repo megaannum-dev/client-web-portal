@@ -29,11 +29,6 @@ from app.models.pm import (
     ModelStatus,
     PeriodStatus,
 )
-from app.models.post_trade_allocation import (
-    PostTradeAllocationRun,
-    RunStatus,
-    RunTrigger,
-)
 from app.models.reconciliation import Order
 from app.models.users import Portal, User
 
@@ -145,102 +140,87 @@ def make_order(
 
 # --- IB archive double -------------------------------------------------------
 #
-# run() is anchored on the IB flex archive: it only allocates a date whose
-# stored statement carries trade records, and it will not scan past the newest
-# such date. Tests must therefore declare an archive, or run() correctly does
-# nothing. This double replaces StoredFetcher inside the service module.
+# run() generates a document per trading day from the IB flex archive and will
+# not scan past the newest archived day. Tests declare the archive with
+# use_archive(); by default it is empty (run() then does nothing).
 
 
 class FakeArchive:
     """Stands in for StoredFetcher.
 
-    By DEFAULT it mirrors the orders table: every date that has an order is a
-    date IB delivered records for. That keeps the archive from being a thing
-    every test has to think about, while still exercising the real rule that
-    run() never allocates a date its source does not cover.
-
-    Tests that are ABOUT the source declare it explicitly with use_archive():
-    `empty` days are ones IB delivered a statement showing no trades, and a
-    day in neither set was never delivered at all -- fetch() raises
-    FlexUnavailable for it, which is what makes run() mark the date FAILED
-    and retry it on the next scan.
+    `fills_by_day` maps a date to the fill-row dicts IB delivered for it;
+    `empty_days` are days IB delivered a statement with no trades; a day in
+    neither was never delivered, and fetch() raises FlexUnavailable for it.
     """
 
-    session = None
-    record_days = None  # None == derive from the orders table
+    fills_by_day: dict = {}
     empty_days: set = set()
 
-    @classmethod
-    def _records(cls) -> set:
-        if cls.record_days is not None:
-            return cls.record_days
-        if cls.session is None:
-            return set()
-        return {
-            _as_date(t)
-            for (t,) in cls.session.query(Order.tradeDate).distinct().all()
-            if t
-        }
-
     def days(self):
-        return sorted(self._records(), reverse=True)
+        return sorted(self.fills_by_day, reverse=True)
 
     def fetch(self, day):
-        if day in self._records():
-            return FlexRows(orders=[{"x": 1}], fills=[])
+        if day in self.fills_by_day:
+            return FlexRows(orders=[], fills=list(self.fills_by_day[day]))
         if day in self.empty_days:
             return FlexRows(orders=[], fills=[])
         raise FlexUnavailable(f"no stored IB statement for {day}")
 
 
 @pytest.fixture(autouse=True)
-def fake_archive(session, monkeypatch):
+def fake_archive(monkeypatch):
     """Autouse so no test can reach the real crm_filesystem/ archive, or the
     real filesystem at all, through StoredFetcher."""
-    FakeArchive.session = session
-    FakeArchive.record_days = None
+    FakeArchive.fills_by_day = {}
     FakeArchive.empty_days = set()
     monkeypatch.setattr(service_module, "StoredFetcher", FakeArchive)
-    # Every delivered statement, records or empty -- what the anchor reads.
+    # Every delivered statement, with fills or empty -- what the anchor reads.
     monkeypatch.setattr(
         service_module,
         "archived_days",
-        lambda: sorted(FakeArchive._records() | FakeArchive.empty_days),
+        lambda: sorted(set(FakeArchive.fills_by_day) | FakeArchive.empty_days),
     )
     yield FakeArchive
-    FakeArchive.session = None
 
 
 def _as_date(token: str) -> date:
     return datetime.strptime(token, "%Y%m%d").date()
 
 
-def use_archive(*, records=None, empty: tuple = ()) -> None:
-    """Pin the archive explicitly, for tests that are about the source itself.
+def make_fill(*, trade_id: str = "T1", account: str = "U18018569", **overrides) -> dict:
+    """One Flex Trade-Confirm row that passes document.take() for a sub-account."""
+    row = {
+        "tradeID": trade_id,
+        "execID": f"E-{trade_id}",
+        "orderID": "100",
+        "accountId": account,
+        "buySell": "BUY",
+        "quantity": "10",
+        "price": "100.5",
+        "tradePrice": "100.5",
+        "commission": "-1",
+        "commissionCurrency": "USD",
+        "conid": "756733",
+        "assetCategory": "STK",
+        "symbol": "SPY",
+        "currency": "USD",
+        "multiplier": "1",
+        "tradeDate": "20260603",
+        "dateTime": "20260603;101500",
+        "transactionType": "ExchTrade",
+        "code": "O",
+    }
+    row.update(overrides)
+    return row
 
-    `records=None` keeps the default (derive from the orders table).
-    """
-    FakeArchive.record_days = None if records is None else {_as_date(t) for t in records}
+
+def use_archive(*, records=None, empty: tuple = ()) -> None:
+    """Pin the archive. `records` maps a YYYYMMDD token to its fill rows
+    (an iterable of bare tokens means delivered-with-no-fills rows)."""
+    if records is None:
+        records = {}
+    if not isinstance(records, dict):
+        records = {t: [] for t in records}
+    FakeArchive.fills_by_day = {_as_date(t): rows for t, rows in records.items()}
     FakeArchive.empty_days = {_as_date(t) for t in empty}
 
-
-def make_floor_run(session, *, trade_date: str, period) -> PostTradeAllocationRun:
-    """Seed one completed session row so the scan floor reaches back this far.
-
-    The floor is MIN(trade_date) in the ledger (D4); on an empty ledger it
-    collapses to the anchor, so a scan covering several dates needs an oldest
-    date already present. This is the ledger's own bootstrap, not a fixture
-    hack -- in production the first run establishes it the same way.
-    """
-    run = PostTradeAllocationRun(
-        id=uuid.uuid4(),
-        trade_date=trade_date,
-        period_id=period.id,
-        status=RunStatus.COMPLETED.value,
-        trigger=RunTrigger.MANUAL.value,
-        grand_total=Decimal("0"),
-        run_by="floor@example.com",
-    )
-    session.add(run)
-    session.flush()
-    return run

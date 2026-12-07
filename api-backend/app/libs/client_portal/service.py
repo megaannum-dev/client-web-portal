@@ -1,10 +1,10 @@
 # api-backend/app/libs/client_portal/service.py
 from __future__ import annotations
 
+import calendar
 import os
 import re
 import uuid
-from collections import defaultdict
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import BinaryIO, Literal
@@ -32,6 +32,7 @@ from app.libs.client_portal.schemas import (
     TicketKind,
     TicketStatus,
 )
+from app.libs.allocation_report.client_money import client_accounts, latest_doc, sums
 from app.libs.onboarding.compliance_doc_config import REQUIRED_DOCS, get_doc_spec
 from app.libs.onboarding.repository import OnboardingRepository
 from app.libs.onboarding.schemas import DocumentDTO
@@ -107,6 +108,12 @@ def _month_range(end: str, count: int) -> list[str]:
     return list(reversed(months))
 
 
+def _month_before(d: date) -> date:
+    """Same day one calendar month earlier, clamped to that month's length."""
+    y, m = (d.year, d.month - 1) if d.month > 1 else (d.year - 1, 12)
+    return date(y, m, min(d.day, calendar.monthrange(y, m)[1]))
+
+
 class ClientPortalService:
     def __init__(self, db: Session) -> None:
         self.db = db
@@ -158,14 +165,22 @@ class ClientPortalService:
 
     # ---------- Portfolio (BE-3) ----------
     def portfolio(self, user_id: uuid.UUID) -> PortfolioDTO:
-        row = self.repo.get_portfolio(user_id)
         self._require_profile(user_id)
 
-        cash_deposit = row.cash_deposit if row else Decimal("0")
-        amount_in_trade = row.amount_in_trade if row else Decimal("0")
-        previous = row.previous_amount_in_trade if row else Decimal("0")
-        change_amount = amount_in_trade - previous
-        change_pct = float(change_amount / previous) if previous != 0 else None
+        # Money comes from the latest daily allocation snapshot, this client's accounts only.
+        accounts = client_accounts(self.db, user_id)
+        initial_capital = net_value = previous = change_amount = change_pct = updated_at = None
+        doc = latest_doc(self.db)
+        if doc is not None and accounts & {a["ib_account"] for a in doc["accounts"]}:
+            initial_capital, net_value, _ = sums(doc, accounts)
+            updated_at = datetime.fromisoformat(doc["as_of"])
+            prev_doc = latest_doc(
+                self.db, _month_before(date.fromisoformat(doc["trade_date"]))
+            )
+            if prev_doc is not None:
+                previous = sums(prev_doc, accounts)[1]
+                change_amount = net_value - previous
+                change_pct = change_amount / previous if previous else None
 
         positions = [
             PositionDTO(
@@ -183,53 +198,33 @@ class ClientPortalService:
             for sub, model, client_ib in self.repo.positions_for_client(user_id)
         ]
         return PortfolioDTO(
-            cash_deposit=float(cash_deposit),
-            amount_in_trade=float(amount_in_trade),
-            previous_amount_in_trade=float(previous),
-            total_value=float(cash_deposit + amount_in_trade),
-            change_amount=float(change_amount),
+            initial_capital=initial_capital,
+            net_amount_value=net_value,
+            previous_net_amount_value=previous,
+            change_amount=change_amount,
             change_pct=change_pct,
-            updated_at=row.updated_at if row else None,
+            updated_at=updated_at,
             positions=positions,
         )
 
     def portfolio_history(self, user_id: uuid.UUID, months: int) -> list[HistoryPointDTO]:
         window = _month_range(_month_key(datetime.utcnow().date()), months)
-        window_start = window[0]
-
-        total_rows = self.repo.history_delta_rows(user_id)
-        model_rows = self.repo.history_per_model_rows(user_id)
-        model_names = sorted({name for _, name, _ in model_rows})
-
-        # cumulative BEFORE the window -- makes the first point's total correct,
-        # not a partial sum starting from zero (proposal § Layer 2 B).
-        total_before = sum((d for mo, d in total_rows if mo < window_start), Decimal("0"))
-        per_model_before: dict[str, Decimal] = {n: Decimal("0") for n in model_names}
-        for mo, name, amt in model_rows:
-            if mo < window_start:
-                per_model_before[name] += amt
-
-        by_month_total: dict[str, Decimal] = defaultdict(Decimal)
-        for mo, d in total_rows:
-            if mo in window:
-                by_month_total[mo] += d
-        by_month_model: dict[str, dict[str, Decimal]] = defaultdict(lambda: defaultdict(Decimal))
-        for mo, name, amt in model_rows:
-            if mo in window:
-                by_month_model[mo][name] += amt
-
-        points: list[HistoryPointDTO] = []
-        running_total = total_before
-        running_model = dict(per_model_before)
+        accounts = client_accounts(self.db, user_id)
+        names = dict(self.db.query(Model.code, Model.name).filter(Model.code.isnot(None)).all())
+        points = []
         for mo in window:
-            running_total += by_month_total.get(mo, Decimal("0"))
-            for name in model_names:
-                running_model[name] += by_month_model.get(mo, {}).get(name, Decimal("0"))
+            y, m = int(mo[:4]), int(mo[4:])
+            doc = latest_doc(self.db, date(y, m, calendar.monthrange(y, m)[1]))
+            if doc is None:  # no snapshot yet at this month end (or before the first one)
+                continue
+            _, total, by_code = sums(doc, accounts)
+            if not by_code:  # none of this client's accounts in that snapshot, same as portfolio()'s None
+                continue
             points.append(
                 HistoryPointDTO(
                     month=f"{mo[:4]}-{mo[4:]}",
-                    total=float(running_total),
-                    per_model={n: float(v) for n, v in running_model.items()},
+                    total=total,
+                    per_model={names.get(c, c): v for c, v in by_code.items()},
                 )
             )
         return points
@@ -429,7 +424,7 @@ class ClientPortalService:
         model = self.db.get(Model, t.model_id) if t.model_id else None
         client_ib = (
             self.db.query(ClientIbAccount.ib_account)
-            .filter_by(user_id=t.user_id, model_id=t.model_id)
+            .filter_by(user_id=t.user_id, model_id=t.model_id, book="dt")
             .scalar()
             if t.model_id is not None
             else None

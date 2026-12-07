@@ -1,7 +1,9 @@
+import type { BookAccount } from "@/lib/onboarding/types";
+
 export interface SubscriptionDTO {
   model: string;
   status: string; // raw ModelStatus value from the backend: "live" | "draft"
-  account: string | null;
+  accounts: BookAccount[];
 }
 
 export interface ClientListItemDTO {
@@ -19,11 +21,11 @@ export interface ClientListItemDTO {
   id_type?: string | null;               // NEW (FE-4) — ClientListItemOut widening, §7.1
   id_number?: string | null;             // NEW (FE-4)
   authorized_by_name?: string | null;    // NEW (FE-4) — resolved display name of users.authorized_by
-  // NEW — client_portfolios (011/014 C-9), only populated on the single-client
-  // route. Decimal fields arrive over JSON as strings (see lib/pm/models.ts's
-  // Number() coercion), null if the client predates the cash-deposit flow.
-  cash_deposit?: string | null;
-  amount_in_trade?: string | null;
+  // Latest daily allocation snapshot, only populated on the single-client route.
+  // Decimal fields arrive over JSON as strings (see lib/pm/models.ts's Number()
+  // coercion), null when no snapshot covers this client's accounts yet.
+  initial_capital?: string | null;
+  net_amount_value?: string | null;
   // NEW — "Further Information" fields, write-once-at-onboarding until now,
   // read (and now edited) via GET/PATCH /api/rm/clients/{client_id}.
   occupation?: string | null;
@@ -76,8 +78,8 @@ export interface ClientRow {
   idType: string | null;             // NEW (FE-4)
   idNumber: string | null;           // NEW (FE-4)
   authorizedByName: string | null;   // NEW (FE-4)
-  cashDeposit: number | null;
-  amountInTrade: number | null;
+  initialCapital: number | null;
+  netAmountValue: number | null;
   // NEW -- "Further Information" fields (see ClientListItemDTO above).
   occupation: string | null;
   dateOfBirth: string | null;
@@ -108,8 +110,8 @@ export function dtoToRow(d: ClientListItemDTO): ClientRow {
     idType: d.id_type ?? null,
     idNumber: d.id_number ?? null,
     authorizedByName: d.authorized_by_name ?? null,
-    cashDeposit: d.cash_deposit != null ? Number(d.cash_deposit) : null,
-    amountInTrade: d.amount_in_trade != null ? Number(d.amount_in_trade) : null,
+    initialCapital: d.initial_capital != null ? Number(d.initial_capital) : null,
+    netAmountValue: d.net_amount_value != null ? Number(d.net_amount_value) : null,
     occupation: d.occupation ?? null,
     dateOfBirth: d.date_of_birth ?? null,
     anniversary: d.anniversary ?? null,

@@ -41,6 +41,11 @@ export interface UnifiedExecutionRowDTO {
 
   breaks: string[]; // wire field names that disagree across systems
   missing_from: string[]; // live systems carrying no counterpart for this record
+
+  fill_key?: string | null;
+  fee_currency?: string | null;
+  link?: string | null; // PC fills only: "pc" | "pc_only" | "unlinked"
+  anchor?: [string | null, string | null, string | null, string | null] | null;
 }
 
 /** A node in the tree: a source row plus its identity within the response. */
@@ -85,6 +90,7 @@ export interface ReconSummaryDTO {
   missing_rows: string[]; // refs of the synthesized `missing` placeholders
   by_field: Record<string, number>; // 'qty' -> 3, open buckets
   missing_by_system: Record<string, number>; // counts match-key BUCKETS, not rows
+  unlinked_pc_rows?: string[]; // PC fills not linked to IB
 }
 
 export interface UnifiedExecutionsViewDTO {
@@ -202,6 +208,7 @@ export interface ReconNode {
 
   missing: boolean; // this node is a synthesized placeholder
   breaks: string[]; // wire field names this node disagrees on
+  link?: string | null; // PC fills: pc_ib_links state (see "link" break)
   hasMissing: boolean; // this node OR any descendant — survives collapsing
   hasBreak: boolean; // ditto
 
@@ -363,6 +370,8 @@ function agreeText(values: (string | null)[]): { text: string; disagree: boolean
  *  because that cell renders a chip and cannot take the red-text treatment. */
 const BRK_FIELD: Record<string, BrkKey> = {
   qty: "qty",
+  fee: "fee",
+  price: "price",
   exchange: "exchange",
   currency: "currency",
   asset_cat: "assetCat",
@@ -407,6 +416,7 @@ function mapRow(r: ExecutionNodeDTO, level: 1 | 2, children: ReconNode[]): Recon
     },
     missing: r.missing,
     breaks: r.breaks,
+    link: r.link ?? null,
     hasMissing: r.missing || children.some((c) => c.hasMissing),
     hasBreak: r.breaks.length > 0 || children.some((c) => c.hasBreak),
     brk,

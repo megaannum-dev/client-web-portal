@@ -19,9 +19,8 @@ from app.libs.onboarding.schemas import RedemptionDecisionReq
 from app.libs.onboarding.service import OnboardingService
 from app.models.onboarding import AllotRdmpKind, AllotRdmpStatus
 from app.models.pm import ClientSubscription
-from app.models.post_trade_allocation import ClientPortfolio
 
-from tests.libs.onboarding.conftest import make_client, make_model, make_portfolio, make_subscription
+from tests.libs.onboarding.conftest import make_client, make_model, make_subscription
 
 
 def _make_redemption_row(svc, *, client, model, multiplier, status):
@@ -44,7 +43,6 @@ def test_reject_on_awaiting_co_sets_terminal_fields_no_side_effects(session):
     client = make_client(session)
     model = make_model(session, model_size=Decimal("1"))
     make_subscription(session, client, model, multiplier=Decimal("10"))
-    make_portfolio(session, client, cash_deposit=Decimal("100"), amount_in_trade=Decimal("50"))
 
     svc = OnboardingService(session)
     row = _make_redemption_row(
@@ -64,9 +62,6 @@ def test_reject_on_awaiting_co_sets_terminal_fields_no_side_effects(session):
 
     sub = session.get(ClientSubscription, (client.id, model.id))
     assert sub.multiplier == Decimal("10")
-    portfolio = session.get(ClientPortfolio, client.id)
-    assert portfolio.cash_deposit == Decimal("100")
-    assert portfolio.amount_in_trade == Decimal("50")
 
 
 # --- Positive: approve hands off to awaiting_pm, non-terminal -----------------------------
@@ -76,7 +71,6 @@ def test_approve_on_awaiting_co_hands_off_to_awaiting_pm_only(session):
     client = make_client(session)
     model = make_model(session, model_size=Decimal("1"))
     make_subscription(session, client, model, multiplier=Decimal("10"))
-    make_portfolio(session, client, cash_deposit=Decimal("100"), amount_in_trade=Decimal("50"))
 
     svc = OnboardingService(session)
     row = _make_redemption_row(
@@ -93,9 +87,6 @@ def test_approve_on_awaiting_co_hands_off_to_awaiting_pm_only(session):
 
     sub = session.get(ClientSubscription, (client.id, model.id))
     assert sub.multiplier == Decimal("10")
-    portfolio = session.get(ClientPortfolio, client.id)
-    assert portfolio.cash_deposit == Decimal("100")
-    assert portfolio.amount_in_trade == Decimal("50")
 
 
 # --- Positive: full two-gate sequence (CO approve -> PM approve) -------------------------
@@ -138,7 +129,6 @@ def test_decide_on_non_awaiting_co_status_raises_409(session, status):
     client = make_client(session)
     model = make_model(session, model_size=Decimal("1"))
     make_subscription(session, client, model, multiplier=Decimal("10"))
-    make_portfolio(session, client)
 
     svc = OnboardingService(session)
     row = _make_redemption_row(svc, client=client, model=model, multiplier=Decimal("3"), status=status)
@@ -153,7 +143,6 @@ def test_reject_without_reason_raises_422(session):
     client = make_client(session)
     model = make_model(session, model_size=Decimal("1"))
     make_subscription(session, client, model, multiplier=Decimal("10"))
-    make_portfolio(session, client)
 
     svc = OnboardingService(session)
     row = _make_redemption_row(
@@ -173,7 +162,6 @@ def test_second_co_decide_call_on_now_awaiting_pm_row_raises_409_not_reapprove(s
     client = make_client(session)
     model = make_model(session, model_size=Decimal("1"))
     make_subscription(session, client, model, multiplier=Decimal("10"))
-    make_portfolio(session, client)
 
     svc = OnboardingService(session)
     row = _make_redemption_row(

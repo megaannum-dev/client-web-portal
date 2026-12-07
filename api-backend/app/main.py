@@ -19,11 +19,11 @@ import app.models.reports as _models_reports  # noqa: F401 — registers reports
 import app.models.users as _models_users  # noqa: F401 — registers User with Base.metadata
 from app.core.config import get_settings
 from app.core.errors import GENERIC_500
-from app.core.portfolio_api import PortfolioApiUnavailable
-from app.core.portfolio_api import health as portfolio_api_health
+from app.core.signing import SigningUnavailable, active_key_id, ensure_key, new_key_id
 from app.libs.access.router import router as access_router
 from app.libs.access.scheduler import start_scheduler as start_override_expiry_scheduler
 from app.libs.allocation_matrix.router import router as allocation_matrix_router
+from app.libs.allocation_report.router import router as allocation_report_router
 from app.libs.allocation_matrix.scheduler import start_scheduler
 from app.libs.auth.router import router as auth_router
 from app.libs.chat.router import router as chat_router
@@ -54,29 +54,32 @@ async def lifespan(_: FastAPI):  # type: ignore[type-arg]
             "Fail-closed: firebase_auth_disabled cannot be enabled when APP_ENV=production."
         )
     assert_upload_window_valid()
+    key_id = None
     try:
-        status = portfolio_api_health()
+        # CRM_SIGNING_KEY_ID override, else the newest key, else a fresh one on first start
+        key_id = active_key_id() or new_key_id()
+        fp, created = ensure_key(key_id)
         logger.info(
-            "Portfolio balance API ok: %s accounts, %s samples, recording=%s, stale=%ss",
-            status.get("accounts"),
-            status.get("samples"),
-            status.get("recording"),
-            status.get("stale_seconds"),
+            "CRM signing key %s %s, fingerprint %s", key_id, "generated" if created else "ready", fp
         )
-    except PortfolioApiUnavailable as exc:
-        # ponytail: warn, don't fail closed — the portal still serves everything else
-        logger.warning("Portfolio balance API unreachable at startup: %s", exc)
+    except (SigningUnavailable, ValueError, OSError) as exc:
+        # ponytail: warn, don't fail closed — without a key the PTA run writes nothing and retries next run
+        logger.error("CRM signing key %s unavailable: %s", key_id, exc)
     logger.info("Database migrations are applied before application startup.")
+    # Each start_* builds an app.core.scheduler.IntervalTask and attaches it.
     scheduler_task = start_scheduler()
     pta_scheduler_task = start_pta_scheduler()
     onboarding_scheduler_task = start_onboarding_scheduler()
     override_expiry_scheduler_task = start_override_expiry_scheduler()
     yield
-    scheduler_task.cancel()
-    if pta_scheduler_task is not None:
-        pta_scheduler_task.cancel()
-    onboarding_scheduler_task.cancel()
-    override_expiry_scheduler_task.cancel()
+    for task in (
+        scheduler_task,
+        pta_scheduler_task,
+        onboarding_scheduler_task,
+        override_expiry_scheduler_task,
+    ):
+        if task is not None:
+            task.cancel()
 
 
 settings = get_settings()
@@ -141,6 +144,7 @@ app.include_router(auth_router, prefix="/api")
 app.include_router(users_router, prefix="/api")
 app.include_router(trade_models_router, prefix="/api")
 app.include_router(allocation_matrix_router, prefix="/api")
+app.include_router(allocation_report_router, prefix="/api")  # /api/pm/allocation-report
 app.include_router(post_trade_allocation_router, prefix="/api")
 # --- Internal (admin-portal) routes ---
 app.include_router(clients_router, prefix="/api")  # /api/rm/…

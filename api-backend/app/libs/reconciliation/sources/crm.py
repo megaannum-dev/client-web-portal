@@ -69,6 +69,10 @@ def _row(
         settlement_amt=rec.netCash,
         # IB has no lifecycle column: a row existing implies it executed.
         status="Filled",
+        # tradeID, not execID: execID is NULL on every BookTrade row.
+        fill_key=f"{rec.accountId}|{rec.tradeID}" if grain == "execution" and rec.tradeID else None,
+        # the Flex `ibCommissionCurrency` attribute, stored as `commissionCurrency`
+        fee_currency=rec.commissionCurrency,
     )
 
 
@@ -117,6 +121,10 @@ class CrmSource:
 
         out: list[UnifiedExecutionRow] = []
         for o in orders:
+            # Master ALLOC shares orderID with the client BUY/SELL row.
+            # Leave it off this view; /account-allocations reads it.
+            if o.buySell == "ALLOC":
+                continue
             out.append(
                 _row(
                     o,
@@ -126,6 +134,8 @@ class CrmSource:
                 )
             )
             for t in fills_by_order.get(o.orderID or "", []):
+                if t.buySell == "ALLOC" or t.accountId != o.accountId:
+                    continue
                 out.append(
                     _row(
                         t,

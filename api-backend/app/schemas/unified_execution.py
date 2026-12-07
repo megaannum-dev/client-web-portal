@@ -85,6 +85,19 @@ class UnifiedExecutionRow(BaseModel):
     # Kept on the wire but never rendered.
     group_ref: str
 
+    # ---- fill-level pairing (see app/libs/reconciliation/_reconcile.py) ----
+    # Execution rows only. One key = one fill seen by several systems:
+    # f"{account}|{IB tradeID}". PC carries one only when its pc_ib_links row is
+    # class 'pc'; otherwise None.
+    fill_key: str | None = None
+    # Commission currency: IB's ibCommissionCurrency for IB/CRM, always "USD" for PC.
+    fee_currency: str | None = None
+    # PC fills only: 'pc' (linked), 'pc_only', or 'unlinked' (no pc_ib_links row).
+    link: str | None = None
+    # (account, symbol, trade_date, direction) of the IB fill this CRM/PC fill pairs
+    # with; the fold files the row under that trade instead of its own.
+    anchor: tuple[str | None, str | None, date | None, str | None] | None = None
+
     # ---- reconciliation output (app/libs/reconciliation/_reconcile.py) ----
     # Both empty when the row reconciles, and on every row when fewer than two
     # sources loaded (nothing to reconcile against).
@@ -181,12 +194,14 @@ class ReconSummary(BaseModel):
     broken_rows: list[str]  # refs of order/execution nodes carrying >=1 break
     missing_rows: list[str]  # refs of the synthesized `missing=True` placeholders
     by_field: dict[str, int]  # 'qty' -> 3, 'exchange' -> 1, ... — open, not fixed buckets
-    # 'CRM' | 'IB' | 'PC' -> records absent there. Counts MATCH SLOTS, not rows: a
-    # slot holding a PC and a CRM order but no IB one is a single missing record,
-    # not two. A slot is one order paired across the systems by time order within
-    # its trade (see _reconcile._slots), so a trade with two orders can report two.
+    # 'CRM' | 'IB' | 'PC' -> fills absent there. Counts FILL GROUPS, not rows: a
+    # group holding a PC and a CRM fill but no IB one is a single missing fill,
+    # not two (see _reconcile.reconcile).
     # Keyed only on live systems, so a degraded source is absent rather than a false 0.
     missing_by_system: dict[str, int]
+    # refs of PC fills whose pc_ib_links row is absent or 'pc_only' (they carry the
+    # "link" break). Empty when every PC fill is linked.
+    unlinked_pc_rows: list[str] = Field(default_factory=list)
 
 
 class UnifiedExecutionsViewOut(BaseModel):

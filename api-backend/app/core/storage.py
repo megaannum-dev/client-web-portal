@@ -36,6 +36,7 @@ class Bucket(StrEnum):
     CHAT = "chat"  # chat_attachments.storage_key
     IB_FLEX = "ib_flex"  # IB Flex statement XML, written by the daily ingest job
     IC_NOTES = "ic_notes"  # ic_notes.storage_key
+    SIGNING_KEYS = "signing_keys"  # CRM Ed25519 key pairs, one subdir per key_id; see app/core/signing.py
     SOP = "sop"  # sop_versions.storage_key
 
 

@@ -18,7 +18,21 @@ updated_at -- these break house conventions on purpose because the rows
 themselves are external.
 """
 
-from sqlalchemy import CHAR, BigInteger, Boolean, Date, DateTime, Integer, Numeric, String, Text
+from enum import Enum
+
+from sqlalchemy import (
+    CHAR,
+    BigInteger,
+    Boolean,
+    Date,
+    DateTime,
+    Index,
+    Integer,
+    Numeric,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.dialects import mysql
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -187,3 +201,54 @@ class PcTrade(Base):
     load_batch_id: Mapped[str | None] = mapped_column(CHAR(32))
     source_snapshot_utc: Mapped[object | None] = mapped_column(_DT6)
     loaded_at_utc: Mapped[object | None] = mapped_column(_DT6)
+
+
+class LinkClass(str, Enum):
+    """pc_ib_links.link_class; the DB enforces it with PC's CHECK."""
+
+    pc = "pc"
+    manual = "manual"
+    pc_only = "pc_only"
+
+
+class PcIbLink(Base):
+    """pc_ib_links -- written by PC (insert-only, never UPDATE/DELETE); not part of contract v1.2.
+
+    One row per IB Flex execution of the feed's account on a closed New York
+    trade date, plus one per PC trade IB does not show. Join keys:
+    ib_exec_id <-> trades.execID, (account_id, ib_trade_id) <-> trades.(accountId, tradeID),
+    source_event_id <-> pc_trades.source_event_id.
+
+    link_class: 'pc' = the IB execution is the pc_trades row named by
+    source_event_id; 'manual' = IB execution with no PC trade (hand trade in
+    TWS or another program's order); 'pc_only' = pc_trades row with no IB
+    execution once the day is closed (a break to look at).
+    """
+
+    __tablename__ = "pc_ib_links"
+    __table_args__ = (
+        UniqueConstraint("source_event_id", name="one_link_per_pc_trade"),
+        UniqueConstraint("account_id", "ib_trade_id", name="one_link_per_ib_trade"),
+        Index("ix_pc_ib_links_scope_day", "scope_key", "trade_date_et"),
+    )
+
+    link_id: Mapped[str] = mapped_column(CHAR(64), primary_key=True)
+    link_rule: Mapped[str] = mapped_column(String(16), nullable=False)
+    scope_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    trade_date_et: Mapped[object] = mapped_column(Date, nullable=False)
+    account_id: Mapped[str] = mapped_column(String(16), nullable=False)
+    link_class: Mapped[str] = mapped_column(String(8), nullable=False)
+    source_event_id: Mapped[str | None] = mapped_column(CHAR(64))
+    ib_trade_id: Mapped[str | None] = mapped_column(String(32))
+    ib_exec_id: Mapped[str | None] = mapped_column(String(64))
+    ib_order_id: Mapped[str | None] = mapped_column(String(32))
+    ib_order_reference: Mapped[str | None] = mapped_column(String(255))
+    ib_transaction_type: Mapped[str | None] = mapped_column(String(32))
+    executed_at_utc: Mapped[object | None] = mapped_column(_DT6)
+    symbol: Mapped[str] = mapped_column(String(64), nullable=False)
+    quantity_signed: Mapped[object] = mapped_column(Numeric(20, 8), nullable=False)
+    price: Mapped[object] = mapped_column(Numeric(20, 8), nullable=False)
+    seconds_apart: Mapped[int | None] = mapped_column(Integer)
+    load_batch_id: Mapped[str] = mapped_column(CHAR(32), nullable=False)
+    source_snapshot_utc: Mapped[object] = mapped_column(_DT6, nullable=False)
+    loaded_at_utc: Mapped[object] = mapped_column(_DT6, nullable=False)

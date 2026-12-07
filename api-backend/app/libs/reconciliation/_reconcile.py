@@ -5,283 +5,103 @@ that actually loaded, annotates the nodes in place, and returns the roll-up.
 Lives beside ``unified.py`` rather than under ``sources/`` because it consumes
 the wire contract, not source tables.
 
-Matching is on CONTENT. No identifier is shared across the three systems -- see
-``unified_view_mapping.md`` §5: PC's ``ib_brokerage_ids`` are small integers, IB's
-are hex strings, and "Literal values never compare". Adding the real IB ``orderID``
-to PC fill records remains the highest-value schema change available; until then a
-content key is the only thing there is.
+Rule: fills pair by id; orders and trades roll up.
 
-That key has two levels. ``_tree`` groups records into trades on
-(account, descrpt, trade_date, direction); within a trade, orders are paired
-ACROSS systems by time PROXIMITY -- see ``_slots``. Comparison then happens
-between paired orders rather than over the trade as a whole, which is what keeps
-one system's extra order from contaminating the orders that agree.
+Real reconciliation happens ONLY at fill level. Each fill carries a ``fill_key``
+(``account|IB tradeID``): IB and CRM take it from the Flex ``tradeID``, PC from its
+``pc_ib_links`` row. One key is one fill seen by up to three systems. Orders and
+trades are grouping for display -- an order's or trade's breaks are the union of
+the fills beneath it, and a fill break always marks both. An order with no fills
+(a PC cancel, or nothing anywhere) is never a break.
+
+``pair_fills`` runs BEFORE the tree is built: it anchors a CRM/PC fill to its IB
+counterpart's trade so a disagreement on symbol/date/side shows up as a field
+break on the linked fills rather than as "missing on both sides".
 """
 
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import timedelta
 from decimal import Decimal
-from typing import TYPE_CHECKING, TypeVar
+from typing import TYPE_CHECKING
 
+from app.libs.reconciliation.differences import COMMISSION_TOL, PRICE_TOL
 from app.schemas.unified_execution import ExecutionNode, OrderNode, ReconSummary
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
-    from datetime import datetime
+    from app.schemas.unified_execution import TradeNode, UnifiedExecutionRow, _Node
 
-    from app.schemas.unified_execution import TradeNode, _Node
-
-# Compared value-by-value across systems. Deliberately absent:
-#   symbol / trade_date / direction / account -- they are the trade key instead, so a
-#     disagreement there surfaces as a missing-record pair on both sides.
-#   descrpt -- free to compare now that `symbol` (not `descrpt`) is the trade key,
-#     but PC cannot synthesize IB's native long name (e.g. 'TESLA INC' for a stock
-#     row), so comparing it would emit known-noise breaks on every such symbol.
-#   price -- a rounded weighted average; the schema says compare with
-#     tolerance, never ==, so an equality check would be pure noise.
-#   trade_amt / fee / settlement_amt -- pass-through of each source's own figure
-#     by design; the whole point is that they may legitimately differ.
-#
-# asset_cat/sub_cat replacing the old joined asset_class is an IMPROVEMENT, not a
-# rename: a category disagreement (STK vs OPT) and a call/put disagreement are
-# now two separately named breaks instead of one opaque 'asset_class' break.
-_COMPARED = ("exchange", "currency", "asset_cat", "sub_cat")
-
-# Slotting preserves the node type it was handed: order slots hold OrderNodes.
-_N = TypeVar("_N", bound="_Node")
+# Plain equality, compared across the members of one fill group. qty/price/fee have
+# their own rules below. `exchange` is CRM<->IB only: PC has no venue column.
+_COMPARED = (
+    "account",
+    "symbol",
+    "trade_date",
+    "direction",
+    "currency",
+    "asset_cat",
+    "sub_cat",
+    "exchange",
+)
 
 
 def _zero_fill_cancel(row: _Node) -> bool:
     """A PC row cancelled before any fill -- it never reached the broker.
 
-    Gates on QUANTITY, never on the status string. Of the 13 Canceled PC orders in
-    the reference extract 12 are zero-fill, but order 22|8 is Canceled with
-    qty_abs=1 and a real 1.0506 fee and DOES have an IB counterpart -- so a
-    status=='Canceled' test alone would wrongly excuse a genuine missing record.
-    `unified_view_mapping.md` §7 check 8: "Do not assert that a Canceled order has
-    no fills."
-
-    Judged PER ROW, not per bucket: a cancelled order and a filled one for the same
-    contract/date/direction share a trade, and asking whether the whole bucket is
-    cancelled would un-exempt the real cancels because of their filled sibling.
+    Gates on QUANTITY, never on the status string: order 22|8 is Canceled with
+    qty_abs=1 and a real fee, and DOES have an IB counterpart.
     """
     return row.status == "Canceled" and not row.qty
 
 
-def _qty_sum(rows: list[_Node]) -> Decimal:
-    # Summed, not compared row-by-row: one order's partial fills all land in the
-    # same bucket and the sources split them differently -- IB reports a fill per
-    # venue where PC may report one aggregate -- so only the total is comparable.
-    return sum((r.qty for r in rows if r.qty is not None), Decimal(0))
+def pair_fills(rows: list[UnifiedExecutionRow]) -> None:
+    """Anchor each CRM/PC fill to its IB counterpart's trade key, in place.
 
-
-def _time_key(r: _Node) -> tuple[bool, datetime | None, str]:
-    # Nulls last; group_ref breaks ties so the pairing is stable across refetches.
-    return (r.txn_time_utc is None, r.txn_time_utc, r.group_ref)
-
-
-# How far apart two systems' timestamps may be and still be the same order.
-# The sources agree on the instant to within a second or two but not exactly, so
-# some slack is required; distinct orders on one contract sit minutes apart, so
-# it must stay well under that. Widen it if a source starts reporting a lag, and
-# narrow it if two genuinely different orders ever pair.
-_PAIR_WINDOW = timedelta(seconds=60)
-
-
-def _gap(a: _Node, b: _Node) -> timedelta:
-    # No timestamp on one side: nothing to judge distance on, so treat them as
-    # co-located and let the caller fall back to time ORDER.
-    if a.txn_time_utc is None or b.txn_time_utc is None:
-        return timedelta(0)
-    return abs(a.txn_time_utc - b.txn_time_utc)
-
-
-def _slots(by_sys: dict[str, list[_N]]) -> list[dict[str, _N]]:
-    """Pair each system's records with their nearest counterpart in time.
-
-    A slot is one such pairing -- the finest match key available -- and a system
-    missing from a slot is missing that record.
-
-    Matched by PROXIMITY, not by rank. Zipping each system's i-th earliest
-    record works only while every system holds the same records: on 2026-08-25
-    PC carried an extra 12:33:04 order that CRM and IB never saw, so PC's
-    *earliest* was the unmatched one and rank-pairing compared it against the
-    12:44:46 orders the other two did have -- reporting a quantity break on
-    three rows that agreed, and a missing record against the wrong one.
-
-    So the earliest unassigned record anchors a slot and each other system joins
-    it with its nearest record, if that falls inside `_PAIR_WINDOW`. Anything
-    beyond the window is a different order and opens its own slot -- unless that
-    leaves every system in a slot of its own, which the guard at the bottom treats
-    as the matcher failing rather than as records missing everywhere.
+    The broker is the reference. Run on the flat rows before ``build_trades``.
     """
-    pending = {s: sorted(rows, key=_time_key) for s, rows in by_sys.items() if rows}
-    slots: list[dict[str, _N]] = []
-    while any(pending.values()):
-        anchor_sys = min(
-            (s for s, rows in pending.items() if rows), key=lambda s: _time_key(pending[s][0])
-        )
-        anchor = pending[anchor_sys].pop(0)
-        slot = {anchor_sys: anchor}
-        for system, rows in pending.items():
-            if system == anchor_sys or not rows:
-                continue
-            # ties go to the earliest, since `rows` is time-sorted
-            nearest = min(rows, key=lambda r: _gap(anchor, r))
-            if _gap(anchor, nearest) > _PAIR_WINDOW:
-                continue
-            # Mutual-nearest gate. Anchoring on the globally earliest record is
-            # not enough on its own: if this system's record is CLOSER to a
-            # later record of the anchor's own system, that later one is its
-            # real counterpart and the anchor would be stealing the pairing.
-            # CRM holding a stale 14:00:00 order plus the real 14:00:45 one,
-            # against IB's single 14:00:44, paired IB to the stale order 44s
-            # away and left the 1s-apart true match reported missing on both
-            # sides -- a false break from the matcher meant to remove them.
-            rival = min(pending[anchor_sys], key=lambda r: _gap(nearest, r), default=None)
-            if rival is not None and _gap(nearest, rival) < _gap(anchor, nearest):
-                continue
-            slot[system] = nearest
-            # By identity, never `list.remove`: `_Node` is a Pydantic model with
-            # field-based equality, so two value-identical rows would let
-            # `remove` drop a different object than the one `min` picked.
-            rows[:] = [r for r in rows if r is not nearest]
-        slots.append(slot)
-
-    # Degenerate-split guard. Time is the ONLY discriminator inside a trade
-    # bucket -- every other field is a compare field, and a field used to match
-    # can never be reported as a break -- so when the systems disagree about
-    # which instant to stamp, the matcher has nothing to fall back on and splits
-    # one order into single-system slots. Each half then reports the other
-    # half's systems absent, turning one disagreement into six fabricated
-    # missing records and a `missing_by_system` that claims an order is missing
-    # from all three systems at once -- which cannot be true of an order that
-    # exists.
-    #
-    # When no system holds more than one order here, the bucket key (account,
-    # descrpt, trade_date, direction) has already asserted these ARE the same
-    # trade, so any split is a matcher artifact and there is exactly one way to
-    # rejoin it. Above one order per system the merge would be a guess about
-    # which pairs with which, so the guard declines and the split stands.
-    #
-    # Deliberately NOT a wider `_PAIR_WINDOW`: the gaps seen run to five hours
-    # (each system books an expiry on its own end-of-day clock) while genuinely
-    # distinct orders sit three seconds apart, so no window separates them.
-    if len(slots) > 1 and all(len(rows) <= 1 for rows in by_sys.values()):
-        merged: dict[str, _N] = {}
-        for slot in slots:
-            merged.update(slot)
-        return [merged]
-    return slots
-
-
-def _compare_pair(
-    slot: Mapping[str, _Node],
-    live: set[str],
-    by_field: defaultdict[str, int],
-) -> tuple[list[str], list[str]]:
-    """Annotate one matched set of orders in place.
-
-    Returns (breaks, the live systems with no order in this slot).
-    """
-    absent = sorted(s for s in live if s not in slot)
-    rows = list(slot.values())
+    groups: dict[str, list[UnifiedExecutionRow]] = defaultdict(list)
     for r in rows:
-        # Never a row's own system -- it has itself. `absent` cannot contain it.
-        r.missing_from = absent
-    breaks: list[str] = []
+        if r.txn_type == "execution" and r.fill_key:
+            groups[r.fill_key].append(r)
+    for members in groups.values():
+        ib = next((r for r in members if r.system == "IB"), None)
+        if ib is None:
+            continue
+        key = (ib.account, ib.symbol, ib.trade_date, ib.direction)
+        for r in members:
+            if r is not ib:
+                r.anchor = key
 
+
+def _spread(values: list[Decimal], tol: Decimal) -> bool:
+    return len(values) > 1 and max(values) - min(values) > tol
+
+
+def _compare_group(members: list[ExecutionNode]) -> list[str]:
+    """Field names on which the members of one fill group disagree."""
+    found: list[str] = []
+    qtys = {e.qty for e in members if e.qty is not None}
+    if len(qtys) > 1:
+        found.append("qty")
+    if _spread([e.price for e in members if e.price is not None], PRICE_TOL):
+        found.append("price")
     for field in _COMPARED:
         values = {
             v
-            for system, r in slot.items()
-            # PC has no venue column at all, so its structural null must not read
-            # as a disagreement -- `exchange` is a CRM<->IB check.
-            if not (field == "exchange" and system == "PC") and (v := getattr(r, field)) is not None
+            for e in members
+            if not (field == "exchange" and e.system == "PC") and (v := getattr(e, field)) is not None
         }
         if len(values) > 1:
-            for r in rows:
-                r.breaks.append(field)
-            by_field[field] += 1
-            breaks.append(field)
-
-    # Compared value-to-value, not as a bucket sum: these orders are counterparts
-    # of each other, so a difference between them is a real disagreement about
-    # the same order rather than the arithmetic shadow of a missing one.
-    quantities = {r.qty for r in rows if r.qty is not None}
-    if len(quantities) > 1:
-        for r in rows:
-            r.breaks.append("qty")
-        by_field["qty"] += 1
-        breaks.append("qty")
-
-    return breaks, absent
-
-
-def _compare_fills(
-    by_sys: Mapping[str, list[_Node]],
-    live: set[str],
-    by_field: defaultdict[str, int],
-) -> dict[str, int]:
-    """Annotate the fills under one matched set of orders in place.
-
-    Fills are compared as a SET, not paired like their orders: the sources split
-    an order into executions differently -- IB reports one per venue where PC may
-    report a single aggregate -- so the count and the total are comparable but the
-    i-th fill of one is not the i-th fill of another.
-
-    Returns how many fills each system is short by.
-    """
-    live_rows = {
-        s: [r for r in rows if not r.missing and not _zero_fill_cancel(r)]
-        for s, rows in by_sys.items()
-    }
-    checked = [r for rows in live_rows.values() for r in rows]
-
-    # One rule covers both "source has no fills at all" and "source has fewer
-    # fills than its peers" -- the latter is what catches the known order-393
-    # duplicate-fill defect, where PC carries more fills than IB.
-    #
-    # It is also the sole owner of "a missing filled order carries at least one
-    # missing fill": a system absent from the slot has no fills here, so its
-    # deficit is the full `widest` and its order stand-in gets that many fill
-    # stand-ins. A second explicit guarantee upstream was redundant.
-    widest = max(len(live_rows.get(s, [])) for s in live)
-    deficits = {
-        s: widest - len(live_rows.get(s, []))
-        for s in sorted(live)
-        if widest - len(live_rows.get(s, [])) > 0
-    }
-    short = sorted(deficits)
-    for r in checked:
-        r.missing_from = [s for s in short if s != r.system]
-
-    for field in _COMPARED:
-        # Compared as a SET PER SYSTEM, never as one pooled set: an order's
-        # fills legitimately span several venues, and pooling would read that
-        # intra-system spread as a cross-system disagreement. CRM reporting
-        # {EMERALD, GEMINI} against IB's {EMERALD, GEMINI} is a match.
-        per_system = {
-            frozenset(v for r in rows if (v := getattr(r, field)) is not None)
-            for system, rows in live_rows.items()
-            if rows and not (field == "exchange" and system == "PC")
-        }
-        if len(per_system - {frozenset()}) > 1:
-            for r in checked:
-                r.breaks.append(field)
-            by_field[field] += 1
-
-    # Only when nothing is short. A sum over differently-sized sets is not a
-    # comparable: if a system is missing a fill its total is lower BECAUSE of that
-    # fill, and the gap is already reported as the missing record itself.
-    if not short and len({_qty_sum(rs) for rs in live_rows.values() if rs}) > 1:
-        for r in checked:
-            r.breaks.append("qty")
-        by_field["qty"] += 1
-
-    return deficits
+            found.append(field)
+    # Commission only between like currencies: this also skips PC (always USD) vs an
+    # IB commission booked in another currency, as the difference report does.
+    by_currency: dict[str, list[Decimal]] = defaultdict(list)
+    for e in members:
+        if e.fee is not None and e.fee_currency:
+            by_currency[e.fee_currency].append(e.fee)
+    if any(_spread(fees, COMMISSION_TOL) for fees in by_currency.values()):
+        found.append("fee")
+    return found
 
 
 def _placeholder(
@@ -320,15 +140,6 @@ def _placeholder(
     )
 
 
-def _cancelled_but_traded(
-    orders_by_sys: Mapping[str, list[_N]], live_orders: Mapping[str, list[_N]]
-) -> bool:
-    """PC's only content here is cancelled-before-fill, yet another system reports
-    a trade: the broker filled what the engine believes it cancelled. The one thing
-    `status` can say across systems."""
-    return bool(orders_by_sys.get("PC")) and not live_orders.get("PC") and any(live_orders.values())
-
-
 def reconcile(trades: list[TradeNode], live: set[str]) -> ReconSummary:
     """Annotate `trades` in place with breaks and missing placeholders; return the roll-up."""
     summary = ReconSummary(broken_rows=[], missing_rows=[], by_field={}, missing_by_system={})
@@ -340,78 +151,88 @@ def reconcile(trades: list[TradeNode], live: set[str]) -> ReconSummary:
     by_field: defaultdict[str, int] = defaultdict(int)
     missing_by_system = {s: 0 for s in sorted(live)}
 
-    for trade in trades:
-        orders_by_sys: defaultdict[str, list[OrderNode]] = defaultdict(list)
+    # One unit = one fill group (shared fill_key); a keyless fill is a unit of its own.
+    units: dict[object, list[tuple[TradeNode, ExecutionNode]]] = {}
+    for t in trades:
+        for o in t.orders:
+            for e in o.executions:
+                if not e.missing:
+                    units.setdefault(e.fill_key or ("_", len(units)), []).append((t, e))
+
+    stand_in_orders: dict[tuple[str, str], OrderNode] = {}
+    counter: defaultdict[str, int] = defaultdict(int)
+
+    def host(trade: TradeNode, system: str) -> OrderNode:
+        # The system's own order in this trade; a stand-in order when it has none.
+        # A zero-fill cancel is not a host: it would turn a never-broken order broken.
         for o in trade.orders:
-            orders_by_sys[o.system].append(o)
-        live_orders = {
-            s: [o for o in rows if not o.missing and not _zero_fill_cancel(o)]
-            for s, rows in orders_by_sys.items()
-        }
+            if o.system == system and not o.missing and not _zero_fill_cancel(o):
+                return o
+        if (trade.ref, system) not in stand_in_orders:
+            counter[trade.ref] += 1
+            stand_in = _placeholder(
+                trade, system, "order", f"O|{system}|missing|{trade.ref}|{counter[trade.ref]}", []
+            )
+            trade.orders.append(stand_in)  # type: ignore[arg-type]
+            stand_in_orders[(trade.ref, system)] = stand_in  # type: ignore[assignment]
+        return stand_in_orders[(trade.ref, system)]
 
-        if _cancelled_but_traded(orders_by_sys, live_orders):
-            for rows in orders_by_sys.values():
-                for o in rows:
-                    o.breaks.append("status")
-            by_field["status"] += 1
-            trade.breaks = ["status"]
-            # No placeholders: the cancel explains the gap, so calling it a
-            # missing record too would report one fact twice.
-            continue
+    for unit in units.values():
+        members = [e for _, e in unit]
+        present = sorted({e.system for e in members})
+        absent = sorted(s for s in live if s not in present)
 
-        trade_breaks: list[str] = []
-        trade_short: set[str] = set()
+        for field in _compare_group(members):
+            for e in members:
+                e.breaks.append(field)
+            by_field[field] += 1
+        for e in members:
+            e.missing_from = absent
+            if e.system == "PC" and e.link != "pc":
+                e.breaks.append("link")
+                by_field["link"] += 1
+                summary.unlinked_pc_rows.append(e.ref)
 
-        for i, slot in enumerate(_slots(live_orders)):
-            breaks, absent = _compare_pair(slot, live, by_field)
-            trade_breaks += breaks
-            trade_short |= set(absent)
-            for s in absent:
-                missing_by_system[s] += 1
+        trade = unit[0][0]
+        for s in absent:
+            parent = host(trade, s)
+            counter[trade.ref] += 1
+            parent.executions.append(
+                _placeholder(  # type: ignore[arg-type]
+                    trade, s, "execution", f"E|{s}|missing|{trade.ref}|{counter[trade.ref]}", present
+                )
+            )
+            if parent.missing:
+                parent.missing_from = sorted(set(parent.missing_from) | set(present))
+            missing_by_system[s] += 1
 
-            # Fills are compared WITHIN this matched set of orders, never across
-            # the whole trade: scoped this way, an order only one system carries
-            # keeps its fills in its own slot instead of skewing the counts and
-            # totals of the orders that do match.
-            # `trade.breaks` mirrors the ORDER grain only, per the schema: a fill
-            # break is visible on the fill, and the FE rolls it up for display.
-            fills: dict[str, list[_Node]] = {s: list(o.executions) for s, o in slot.items()}
-            fill_deficits = _compare_fills(fills, live, by_field)
-            # A short fill count is its own missing record (the order-393
-            # duplicate-fill shape: the orders match, the fills do not) -- but only
-            # when this slot was NOT already short for that system, otherwise one
-            # absent order and its absent fills would count twice.
-            for s in fill_deficits:
-                if s not in absent:
-                    missing_by_system[s] += 1
-
-            # Materialized only after BOTH comparisons, so a placeholder can never
-            # become an input to one.
-            present = sorted(slot)
-            stand_ins: dict[str, OrderNode] = {}
-            for s in absent:
-                ref = f"O|{s}|missing|{trade.ref}|{i}"
-                stand_in = _placeholder(trade, s, "order", ref, present)
-                trade.orders.append(stand_in)  # type: ignore[arg-type]
-                stand_ins[s] = stand_in  # type: ignore[assignment]
-            for s, n in fill_deficits.items():
-                # The order stand-in wins when this system is short at BOTH grains:
-                # the fills are missing BECAUSE the order is. Hanging them off a
-                # real order instead makes one that reconciles read as broken.
-                parent = stand_ins.get(s) or slot.get(s)
-                if parent is None:
+    # Roll-up: an order's breaks are its fills' breaks (plus "missing"), a trade's are
+    # its orders'. Orders without fills stay clean.
+    for t in trades:
+        t_breaks: set[str] = set()
+        t_missing: set[str] = set()
+        for o in t.orders:
+            if o.missing:
+                continue
+            o_breaks: set[str] = set()
+            o_missing: set[str] = set()
+            for e in o.executions:
+                if e.missing:
+                    o_breaks.add("missing")
                     continue
-                for k in range(n):
-                    ref = f"E|{s}|missing|{trade.ref}|{i}|{k}"
-                    parent.executions.append(
-                        _placeholder(trade, s, "execution", ref, present)  # type: ignore[arg-type]
-                    )
+                o_breaks.update(e.breaks)
+                o_missing.update(e.missing_from)
+                if e.missing_from:
+                    o_breaks.add("missing")
+            o.breaks = sorted(o_breaks)
+            o.missing_from = sorted(o_missing)
+            t_breaks |= o_breaks
+            t_missing |= o_missing
+        t.breaks = sorted(t_breaks)
+        t.missing_from = sorted(t_missing)
 
-        trade.breaks = sorted(set(trade_breaks))
-        trade.missing_from = sorted(trade_short)
-
-    for trade in trades:
-        for o in trade.orders:
+    for t in trades:
+        for o in t.orders:
             for node in (o, *o.executions):
                 if node.missing:
                     summary.missing_rows.append(node.ref)

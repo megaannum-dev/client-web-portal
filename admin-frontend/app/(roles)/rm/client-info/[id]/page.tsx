@@ -13,6 +13,7 @@ import { Card } from "@/components/ui/Card";
 import { Chip, type ChipTone } from "@/components/ui/Chip";
 import { Button } from "@/components/ui/Button";
 import { useClient, useOnboardingByClient, useClientEvents, useContactLogs } from "@/hooks/api/useClient";
+import { BookAccountStack } from "@/components/rm/BookAccountStack";
 import type { SubscriptionDTO } from "@/lib/rm/clients";
 import type { DocumentDTO, OnboardingStatus } from "@/lib/onboarding/types";
 import { AUDIT_VISIBLE_STATUSES, DOC_STATUS_LABEL, DOC_STATUS_TONE } from "@/lib/onboarding/doc-status";
@@ -182,11 +183,7 @@ export default function ClientDetailPage() {
   // header chip instead of the mock overlay -- a client with a live subscription
   // and fully-verified KYC must not still read "In Review".
   const since = onboarding ? new Date(onboarding.created_at).getFullYear() : "—";
-  const totalCashValue = data.cashDeposit;
-  const totalPortfolioValue =
-    data.cashDeposit != null && data.amountInTrade != null
-      ? data.cashDeposit + data.amountInTrade
-      : null;
+  const { initialCapital, netAmountValue } = data;
 
   return (
     <div className="mx-auto">
@@ -252,8 +249,8 @@ export default function ClientDetailPage() {
         <div className="mb-[18px] rounded-md bg-surface-low px-[18px] py-4">
           <div className="mb-3.5 text-[11px] font-bold uppercase tracking-[0.05em] text-secondary">Account Balance</div>
           <div className="grid grid-cols-2 gap-7">
-            <BalanceItem label="Total Portfolio Value" value={totalPortfolioValue != null ? fmtMoneyShort(totalPortfolioValue) : "—"} censored={censored} />
-            <BalanceItem label="Total Cash Value" value={totalCashValue != null ? fmtMoneyShort(totalCashValue) : "—"} censored={censored} />
+            <BalanceItem label="Capitals (USD)" value={initialCapital != null ? fmtMoneyShort(initialCapital) : "—"} censored={censored} />
+            <BalanceItem label="Net Amount Value" value={netAmountValue != null ? fmtMoneyShort(netAmountValue) : "—"} censored={censored} />
           </div>
         </div>
 
@@ -316,7 +313,9 @@ export default function ClientDetailPage() {
                     <td className="border-t border-outline-variant py-3 pr-3">
                       <Chip tone={SUB_STATUS_TONE[s.status] ?? "neutral"}>{SUB_STATUS_LABEL[s.status] ?? s.status}</Chip>
                     </td>
-                    <td className="border-t border-outline-variant py-3 pr-3 tabular-nums text-on-surface">{s.account ?? "—"}</td>
+                    <td className="border-t border-outline-variant py-3 pr-3 text-on-surface">
+                      <BookAccountStack accounts={s.accounts ?? []} />
+                    </td>
                     <td className="border-t border-outline-variant py-3 text-secondary">—</td>
                   </tr>
                 ))}

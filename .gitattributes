@@ -1,0 +1,2 @@
+# Vendored CRM contract schemas must stay byte-identical to the kit (sha256 pinned).
+*.schema.json -text
