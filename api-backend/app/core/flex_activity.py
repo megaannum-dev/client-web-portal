@@ -17,13 +17,13 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from io import BytesIO
 
-from app.core.config import get_settings
 from app.core.flex_query import FlexUnavailable, download_day
 from app.core.ib_ingest import (
     _MARKET_TZ,
     IngestFailed,
     MarketStillOpen,
     _is_fail_envelope,
+    session_in_progress,
 )
 from app.core.storage import Bucket, get_storage
 
@@ -146,8 +146,8 @@ def ingest_activity_day(day: date, *, now: datetime | None = None) -> None:
     now = now or datetime.now(_MARKET_TZ)
     if day > now.date():
         raise MarketStillOpen(f"{day} is in the future — refusing to ingest")
-    if day == now.date() and now.time() < get_settings().ib_after_market:
-        raise MarketStillOpen(f"{day} is still in progress — refusing to ingest before market close")
+    if day == now.date() and session_in_progress(now):
+        raise MarketStillOpen(f"{day} is still in progress — refusing to ingest during market hours")
 
     raw = download_activity_day(day)
     if _is_fail_envelope(raw):

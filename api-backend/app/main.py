@@ -33,7 +33,10 @@ from app.libs.clients.router import router as clients_router
 from app.libs.onboarding.router import router as onboarding_router
 from app.libs.onboarding.scheduler import start_scheduler as start_onboarding_scheduler
 from app.libs.post_trade_allocation.router import router as post_trade_allocation_router
-from app.libs.post_trade_allocation.scheduler import start_scheduler as start_pta_scheduler
+from app.libs.post_trade_allocation.scheduler import (
+    PTA_SCHEDULER_TZ,
+    start_scheduler as start_pta_scheduler,
+)
 from app.libs.reconciliation.router import router as reconciliation_router
 from app.libs.reports.router import router as reports_router
 from app.libs.staff.router import router as staff_router
@@ -49,6 +52,12 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(_: FastAPI):  # type: ignore[type-arg]
     settings = get_settings()
+    logger.info(
+        "PTA trigger timezone %s, IB before market %s, IB after market %s",
+        PTA_SCHEDULER_TZ,
+        settings.ib_before_market.strftime("%H:%M"),
+        settings.ib_after_market.strftime("%H:%M"),
+    )
     allowed_origins = [o.strip() for o in settings.cors_origins.split(",") if o.strip()]
     logger.info("CORS allow_origins: %s", allowed_origins)
     if settings.app_env == "production" and settings.firebase_auth_disabled:
