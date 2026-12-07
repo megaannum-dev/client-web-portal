@@ -20,7 +20,7 @@ function makeDoc(overrides: Partial<DocumentDTO> = {}): DocumentDTO {
 function makeRow(id: string, status: ObStatus, documents: DocumentDTO[] = [makeDoc()]): AdminOnboardingRow {
   return {
     id, client: "Jane Doe", email: "j@x.com", phone: "+1", address: "addr", country: "US",
-    idType: "passport", idNumber: "P1", ibhk: "U-1", silverwate: "SW-1",
+    idType: "passport", idNumber: "P1", ibhk: "U-1", silverwate: "SW-1", accounts: [],
     rm: "Alice", clientRef: "MEGA-0001", submitted: "2026-07-19T00:00:00Z",
     status, type: "Initial Onboarding", documents,
     complNote: null, decidedAt: null,

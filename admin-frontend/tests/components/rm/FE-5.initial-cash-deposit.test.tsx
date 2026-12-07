@@ -49,7 +49,6 @@ function renderModal(model: ReturnType<typeof makeModel>, startOnboarding = vi.f
       uploadDocument={board.uploadDocument}
       fetchRmOptions={board.fetchRmOptions}
       fetchDocSpecs={board.fetchDocSpecs}
-      {...({} as never)}
     />,
   );
   return board;

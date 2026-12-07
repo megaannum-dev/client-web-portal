@@ -11,6 +11,8 @@ const ALLOTMENT: AllotRdmptDTO = {
   agg_before: 2, agg_after: 5,
   expected_cash_in: "2026-08-01T00:00:00Z",
   rm: "Alice RM", created_at: "2026-07-18T00:00:00Z", acknowledged_at: null,
+  emergent: false, expected_cash_out: null, decided_by: null, decided_at: null, reject_reason: null,
+  has_transaction_detail: false, accounts: [],
 };
 
 describe("FE-5 mapAllotmentsToView", () => {

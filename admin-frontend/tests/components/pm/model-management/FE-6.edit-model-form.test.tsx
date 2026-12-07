@@ -22,6 +22,7 @@ function makeModel(overrides: Partial<Model> = {}): Model {
     risk: null, liquidity: null, reporting: null, nav_perf: null,
     mgmt_fee: null, incentive_fee: null, master_ib_account: null,
     required_books: ["dt"],
+    code: null, permissions: null,
     ...overrides,
   };
 }

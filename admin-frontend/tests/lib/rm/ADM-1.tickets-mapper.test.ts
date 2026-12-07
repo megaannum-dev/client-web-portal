@@ -13,6 +13,7 @@ function dto(overrides: Partial<RmTicketDTO> = {}): RmTicketDTO {
     email: "m.lindqvist@ardentcap.com",
     account: "IB-4471",
     model: "Global Balanced",
+    model_id: null,
     kind: "allotment",
     currency: "USD",
     amount: 180000,

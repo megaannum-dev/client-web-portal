@@ -87,7 +87,7 @@ describe("FE-12 ReactivateModal", () => {
   });
 
   it("negative: never sets status to INITIATED — the server derives it from a null last_sign_in_at", async () => {
-    const updateStaff = vi.fn(async () => true);
+    const updateStaff = vi.fn(async (_uid: string, _patch: unknown) => true);
     mockUseAdminStore.mockReturnValue({ ovrFor: () => [], updateStaff, sendLink: vi.fn(async () => true) });
     const { ReactivateModal } = await import("@/components/admin/enroll/LifecycleModals");
     render(<ReactivateModal user={{ ...STAFF_MEMBER, status: "DEACTIVATED" } as never} onClose={vi.fn()} />);

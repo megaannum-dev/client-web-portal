@@ -14,7 +14,7 @@ const BASE: AllotRdmptDTO = {
   kind: "allotment", status: "pending", note: null, agg_before: 0, agg_after: 2,
   expected_cash_in: "2026-08-01", rm: "Jane", created_at: "2026-07-22T00:00:00Z", acknowledged_at: null,
   emergent: false, expected_cash_out: null, decided_by: null, decided_at: null, reject_reason: null,
-  has_transaction_detail: false,
+  has_transaction_detail: false, accounts: [],
 };
 
 describe("FE-3 allotmentToTxnRow appends has_transaction_detail as the 12th element", () => {

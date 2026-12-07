@@ -14,6 +14,7 @@
 // and the enroll request body) from FE-2's rendering/grouping, which has its own test file.
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi, beforeEach } from "vitest";
+import type { StaffEnrollIn } from "@/server/admin";
 
 vi.mock("@/components/admin/AccessEditor", async (importOriginal) => ({
     ...(await importOriginal<typeof import("@/components/admin/AccessEditor")>()),
@@ -82,7 +83,7 @@ describe("FE-14 Wizard.tsx Access step — expiry select visibility", () => {
 });
 
 describe("FE-14 enroll-user/page.tsx createUser — the enroll request body", () => {
-  function mountEnrollWizard(enroll = vi.fn(async () => ({ firebase_uid: "u9", notified: true, generated_password: "sup3r-secret", override_count: 0 }))) {
+  function mountEnrollWizard(enroll = vi.fn(async (_body: StaffEnrollIn) => ({ firebase_uid: "u9", notified: true, generated_password: "sup3r-secret", override_count: 0 }))) {
     mockUseAdminStore.mockReturnValue({
       staff: [], eff: vi.fn(() => "NONE"), totalPages: 16, grantedFor: vi.fn(() => 0),
       enroll, updateStaff: vi.fn(async () => true),
@@ -127,7 +128,7 @@ describe("FE-14 enroll-user/page.tsx createUser — the enroll request body", ()
         expect.objectContaining({ page_id: "rm.client-info", level: "VIEW", reason: "Set during enrolment" }),
       ]),
     );
-    expect(body.overrides.every((o: { expires_at: string | null }) => o.expires_at !== null)).toBe(true);
+    expect(body.overrides!.every((o: { expires_at: string | null }) => o.expires_at !== null)).toBe(true);
     expect(body).toHaveProperty("start_date");
     expect(body).toHaveProperty("address");
     expect(body.notify).toBe(true);
@@ -154,7 +155,7 @@ describe("FE-14 enroll-user/page.tsx createUser — the enroll request body", ()
     fireEvent.click(screen.getByRole("button", { name: /create account/i }));
 
     const body = enroll.mock.calls[0][0];
-    expect(body.overrides[0].expires_at).toBeNull();
+    expect(body.overrides![0].expires_at).toBeNull();
   });
 
   it("negative: no changed level yields no overrides entries (undefined or empty array)", async () => {
@@ -174,7 +175,7 @@ describe("FE-14 enroll-user/page.tsx createUser — the enroll request body", ()
     const enroll = mountEnrollWizard();
     await fillThroughToSubmit(enroll, true);
     const body = enroll.mock.calls[0][0];
-    const reasons = new Set(body.overrides.map((o: { reason: string }) => o.reason));
+    const reasons = new Set(body.overrides!.map((o: { reason: string }) => o.reason));
     expect(reasons.size).toBe(1);
     expect([...reasons][0]).toBe("Set during enrolment");
   });

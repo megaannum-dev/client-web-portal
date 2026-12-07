@@ -17,6 +17,8 @@ function makeAllot(overrides: Partial<AllotRdmptDTO> = {}): AllotRdmptDTO {
     kind: "allotment", status: "pending", note: null,
     agg_before: 0, agg_after: 200_000, expected_cash_in: "2026-08-01T00:00:00Z",
     rm: "Alice", created_at: "2026-07-22T00:00:00Z", acknowledged_at: null,
+    emergent: false, expected_cash_out: null, decided_by: null, decided_at: null, reject_reason: null,
+    has_transaction_detail: false, accounts: [],
     ...overrides,
   };
 }

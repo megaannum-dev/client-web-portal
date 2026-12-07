@@ -19,7 +19,6 @@ import type { PtaRunsDTO, PtaViewDTO } from "@/lib/mobo/types";
 
 const PTA_VIEW_DTO: PtaViewDTO = {
   tradeDate: "2026-06-03",
-  settleDay: "Tue 03 Jun 2026",
   grandTotal: 11_450_000,
   models: [
     {
@@ -36,7 +35,7 @@ const PTA_VIEW_DTO: PtaViewDTO = {
 };
 
 const PTA_RUNS_DTO: PtaRunsDTO = {
-  runs: [{ date: "2026-06-03", label: "Tue 03 Jun 2026", grandTotal: 11_450_000 }],
+  runs: [{ date: "2026-06-03", grandTotal: 11_450_000 }],
 };
 
 function mockFetchOnce(body: unknown, status = 200) {
