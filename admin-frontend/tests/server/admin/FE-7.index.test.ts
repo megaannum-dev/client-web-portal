@@ -51,7 +51,7 @@ describe("FE-7 server/admin/index.ts — one function per §7.1 route", () => {
     const { ENDPOINTS } = await import("@/server/endpoints");
     const body = {
       email: "a@megaannum.ai", first_name: "A", last_name: "B", role: "RM" as const,
-      notify: true,
+      notify: true, password: "Secret-123",
     };
     await enrollStaff(body);
     expect(mockApiClient).toHaveBeenCalledWith(ENDPOINTS.ADMIN.STAFF, {

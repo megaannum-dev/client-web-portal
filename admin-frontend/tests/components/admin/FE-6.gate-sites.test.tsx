@@ -160,7 +160,7 @@ describe("FE-6 static source scan — the invariant gate over all 12 files", () 
 describe("FE-6 components/rm/ContactLog.tsx — gated by rm.client-info", () => {
   async function renderCard() {
     const { ContactLogCard } = await import("@/components/rm/ContactLog");
-    return render(<ContactLogCard clientName="Ardent Capital" entries={[]} />);
+    return render(<ContactLogCard clientName="Ardent Capital" entries={[]} loading={false} onCreate={vi.fn()} onDownloadAttachment={vi.fn()} />);
   }
 
   it("EDIT: 'New log' renders, and inside the modal the attach dropzone + Save log render", async () => {
