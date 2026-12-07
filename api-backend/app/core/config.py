@@ -72,7 +72,7 @@ class Settings(BaseSettings):
     # JSON object, for example {"F1234567": ["U1111111", "U2222222"]}.
     # Empty dict means no masters are configured. get_settings is cached,
     # so a change needs an API process restart.
-    ib_accounts: dict[str, list[str]] = {"F18869283": ["U18018569", "U17828576", "U15738525", "U17935787"]}
+    ib_accounts: dict[str, list[str]] = {}
 
 
 # D-4: roles in this set see every client_profiles row, unfiltered. Only ADMIN is

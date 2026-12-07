@@ -31,7 +31,7 @@ logger = logging.getLogger(__name__)
 
 _CLIENT_RE = re.compile(r"^(U|DU)[0-9]{5,9}$")
 _MASTER_RE = re.compile(r"^F[0-9]{5,9}$")
-_DATE_RE = re.compile(r"(\d{4})(\d{2})(\d{2})")
+_BLANK_DATE = frozenset({"", "-", "--", "N/A", "n/a", "MULTI"})
 
 
 class ActivityParseError(ValueError):
@@ -42,7 +42,7 @@ class ActivityParseError(ValueError):
 @dataclass(frozen=True)
 class ActivityAccount:
     ib_account: str
-    date_opened: date
+    date_opened: date | None
     ending_value: Decimal
 
 
@@ -57,14 +57,32 @@ def _local(tag: str) -> str:
     return tag.rsplit("}", 1)[-1]
 
 
+def _maybe_date(text: str | None) -> date | None:
+    """IB date, or None when blank. YYYYMMDD or YYYY-MM-DD; a time
+    tail after ';', 'T', or space is ignored."""
+    raw = (text or "").strip()
+    if raw in _BLANK_DATE:
+        return None
+    head = re.split(r"[;T ]", raw, maxsplit=1)[0]
+    for fmt in ("%Y-%m-%d", "%Y%m%d"):
+        try:
+            return datetime.strptime(head, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
 def _date(text: str | None, where: str) -> date:
-    match = _DATE_RE.fullmatch((text or "").strip())
-    if not match:
-        raise ActivityParseError(f"{where}: not YYYYMMDD")
-    try:
-        return date(int(match[1]), int(match[2]), int(match[3]))
-    except ValueError:
-        raise ActivityParseError(f"{where}: not a date") from None
+    parsed = _maybe_date(text)
+    if parsed is None:
+        raise ActivityParseError(f"{where}: not a date")
+    return parsed
+
+
+def _opened(text: str | None, account: str) -> date | None:
+    if (text or "").strip() in _BLANK_DATE:
+        return None
+    return _date(text, f"{account}.dateOpened")
 
 
 def _decimal(text: str | None, where: str) -> Decimal:
@@ -125,7 +143,7 @@ def parse(source: bytes | object) -> ActivityFacts:
         accounts.append(
             ActivityAccount(
                 ib_account=account,
-                date_opened=_date(info.attrib.get("dateOpened"), f"{account}.dateOpened"),
+                date_opened=_opened(info.attrib.get("dateOpened"), account),
                 ending_value=_decimal(nav.attrib.get("endingValue"), f"{account}.endingValue"),
             )
         )
@@ -153,10 +171,14 @@ def ingest_activity_day(day: date, *, now: datetime | None = None) -> None:
     if _is_fail_envelope(raw):
         raise IngestFailed(f"Flex Web Service returned a Fail envelope for {day}")
     facts = parse(raw)
-    # The saved query's own period can override the fd/td params (see
-    # ib_ingest); a wrong-range statement must not be filed under this day.
+    # Today is fetched with no fd/td, so IB returns the query's saved period
+    # (Last Business Day) rather than the calendar day. File that statement
+    # under its own toDate. A past day that comes back for another date is
+    # still a wrong-range response and is refused.
     if facts.statement_date != day:
-        raise IngestFailed(f"statement toDate does not match requested day {day}")
+        if day != now.date() or facts.statement_date > now.date():
+            raise IngestFailed(f"statement toDate does not match requested day {day}")
+        day = facts.statement_date
 
     get_storage(Bucket.IB_FLEX).save_at(BytesIO(raw), _key(day))
     logger.info("flex_activity day=%s accounts=%d", day, len(facts.accounts))

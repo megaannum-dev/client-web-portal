@@ -185,7 +185,9 @@ class AllocationReportService:
                     "capital_usd": float(capital),
                     "account_value_usd": float(ib_row.ending_value) if ib_row else 0.0,
                     "status": state,
-                    "effective_from": (ib_row.date_opened if ib_row else trade_date).isoformat(),
+                    "effective_from": (
+                        ib_row.date_opened if ib_row and ib_row.date_opened else trade_date
+                    ).isoformat(),
                     "permissions": model.permissions or [],
                     "mandate_ok": sub.user_id in mandate_ok,
                     "change": change,
