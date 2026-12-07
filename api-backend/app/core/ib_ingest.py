@@ -17,24 +17,18 @@ feature-package wrapper it used to sit in pure overhead.
 from __future__ import annotations
 
 import logging
-from datetime import date, datetime, time
+from datetime import date, datetime
 from io import BytesIO
 from zoneinfo import ZoneInfo
 
 from app.core import flex_import
+from app.core.config import get_settings
 from app.core.flex_query import download_day
 from app.core.storage import Bucket, get_storage
 
 logger = logging.getLogger(__name__)
 
 _MARKET_TZ = ZoneInfo("America/New_York")
-
-# ponytail: hardcoded US-market close, deliberately NOT a setting. The
-# schedule that calls ingest_day is an operator preference and can move
-# earlier; the market close is not, and the guard below must still hold at
-# 18:00 regardless. Promote to a setting only if a non-US-market instance
-# ever needs a different close.
-_AFTER_MARKET = time(18, 0)  # ET
 
 
 class MarketStillOpen(RuntimeError):
@@ -102,7 +96,7 @@ def ingest_day(day: date, *, now: datetime | None = None) -> tuple[int, int, int
     # reconciliation view until someone deleted it by hand.
     if day > now.date():
         raise MarketStillOpen(f"{day} is in the future — refusing to ingest")
-    if day == now.date() and now.time() < _AFTER_MARKET:
+    if day == now.date() and now.time() < get_settings().ib_after_market:
         raise MarketStillOpen(
             f"{day} is still in progress — refusing to ingest before market close"
         )

@@ -1,3 +1,4 @@
+from datetime import time
 from functools import lru_cache
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -54,6 +55,8 @@ class Settings(BaseSettings):
     ib_flex_query_id: str | None = None
     ib_flex_activity_query_id: str | None = None  # Activity Flex ("AF"); same token
     ib_flex_cache_ttl_seconds: int = 900
+    # ET clock time after which today's Flex session may be ingested (HH:MM).
+    ib_after_market: time = time(18, 0)
 
     # Master accounts and the client accounts configured under each.
     # JSON object, for example {"F1234567": ["U1111111", "U2222222"]}.
