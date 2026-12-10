@@ -54,33 +54,33 @@ PAGE_META: Final[dict[str, PageMeta]] = {
         "compliance.review", "Compliance", "Compliance Review", "/compliance/review"
     ),
     "compliance.ic-notes": PageMeta(
-        "compliance.ic-notes", "Compliance", "IC Meeting Notes", "/compliance/ic-notes"
+        "compliance.ic-notes", "Compliance", "Weekly IC Meeting Notes", "/compliance/ic-notes"
     ),
     "compliance.sop": PageMeta(
-        "compliance.sop", "Compliance", "SOP Documents", "/compliance/sop"
+        "compliance.sop", "Compliance", "SOP Libraries", "/compliance/sop"
     ),
     "pm.allotment-redemption": PageMeta(
         "pm.allotment-redemption",
         "Client Management",
-        "Allotment & Redemption",
+        "Client Allotment & Redemption",
         "/pm/allotment-redemption",
     ),
     "pm.allocation-matrix": PageMeta(
-        "pm.allocation-matrix", "Trade Management", "Allocation Matrix", "/pm/allocation-matrix"
+        "pm.allocation-matrix", "Trade Management", "Client Allocation Matrix", "/pm/allocation-matrix"
     ),
     "pm.allocation-report": PageMeta(
-        "pm.allocation-report", "Trade Management", "Allocation Report", "/pm/allocation-report"
+        "pm.allocation-report", "Trade Management", "Daily Portfolio Report", "/pm/allocation-report"
     ),
     "mobo.post-trade-allocation": PageMeta(
         "mobo.post-trade-allocation",
         "Trade Management",
-        "Post-Trade Allocation",
+        "Daily Post-Trade Allocation",
         "/mobo/post-trade-allocation",
     ),
     "mobo.trade-reconciliation": PageMeta(
         "mobo.trade-reconciliation",
         "Trade Management",
-        "Trade Reconciliation",
+        "Daily Trade Reconciliation",
         "/mobo/trade-reconciliation",
     ),
     "mobo.commission-tracking": PageMeta(
@@ -90,7 +90,7 @@ PAGE_META: Final[dict[str, PageMeta]] = {
         "/mobo/commission-tracking",
     ),
     "shared.monthly-reports": PageMeta(
-        "shared.monthly-reports", "Trade Management", "Monthly Reports (Models)", "/monthly-reports"
+        "shared.monthly-reports", "Trade Management", "Monthly Reports", "/monthly-reports"
     ),
     "pm.model-management": PageMeta(
         "pm.model-management", "System", "Model Management", "/pm/model-management"

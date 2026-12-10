@@ -111,7 +111,7 @@ export default function PostTradeAllocationPage() {
     <div className="flex min-h-[calc(100vh-9rem)] w-full flex-col">
       <div className="mb-7">
         <PageHeader
-          title="Post-Trade Allocation"
+          title="Daily Post-Trade Allocation"
           subtitle={subtitle}
           actions={
             <>

@@ -65,7 +65,7 @@ export default function AllocationReportPage() {
   if (loading && !draft) return <AllocationReportSkeleton />;
   if (!draft) return (
     <div className="px-16 py-8">
-      <h1 className="text-[28px] font-semibold tracking-[-0.01em] text-on-surface">Allocation Report</h1>
+      <h1 className="text-[28px] font-semibold tracking-[-0.01em] text-on-surface">Daily Portfolio Report</h1>
       <p className="mt-4 text-[14px] text-secondary">{error ?? "Could not load the draft."}</p>
       <Button className="mt-4" variant="secondary" onClick={() => void reload()}>Retry</Button>
     </div>
@@ -89,7 +89,7 @@ export default function AllocationReportPage() {
     <div className="px-16 py-8">
       <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-[28px] font-semibold tracking-[-0.01em] text-on-surface">Allocation Report</h1>
+          <h1 className="text-[28px] font-semibold tracking-[-0.01em] text-on-surface">Daily Portfolio Report</h1>
           <p className="mt-2 text-[15px] text-secondary">
             Trade date {draft.tradeDate ?? "—"} · built from IB activity of {draft.sourceDay ?? "—"} · due {draft.deadlineHkt} HKT
           </p>

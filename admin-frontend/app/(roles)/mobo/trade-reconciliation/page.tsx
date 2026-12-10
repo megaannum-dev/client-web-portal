@@ -89,7 +89,7 @@ export default function TradeReconciliationPage() {
     <div className="w-full">
       <div className="mb-5">
         <PageHeader
-          title="Trade Reconciliation"
+          title="Daily Trade Reconciliation"
           subtitle={`Three-system match · CRM ↔ IB ↔ Portfolio Commander · ${dayLabel}`}
           actions={
             <>

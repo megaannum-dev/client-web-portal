@@ -46,7 +46,7 @@ export default function AllocationMatrixPage() {
   if (loading && !data) return <AllocationMatrixSkeleton />;
   if (!data) return (
     <div className="px-16 py-8">
-      <h1 className="text-[28px] font-semibold tracking-[-0.01em] text-on-surface">Allocation Matrix</h1>
+      <h1 className="text-[28px] font-semibold tracking-[-0.01em] text-on-surface">Client Allocation Matrix</h1>
       <div className="mt-8"><EmptyPeriod onRetry={refetch} /></div>
     </div>
   );
@@ -56,7 +56,7 @@ export default function AllocationMatrixPage() {
       <div className="px-16 py-8">
         <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
           <div>
-            <h1 className="text-[28px] font-semibold tracking-[-0.01em] text-on-surface">Allocation Matrix</h1>
+            <h1 className="text-[28px] font-semibold tracking-[-0.01em] text-on-surface">Client Allocation Matrix</h1>
             <div className="mt-2 flex flex-wrap items-center gap-3">
               <PeriodPicker view={data} period={period} onPick={setPeriodLabel} />
               <p className="text-[15px] text-secondary">
