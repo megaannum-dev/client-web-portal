@@ -2,7 +2,7 @@
 
 import { apiClient, type APIResult } from "@/server/api-client";
 import { ENDPOINTS } from "@/server/endpoints";
-import type { ApproveResult, ReportDraft, ReportSnapshot } from "@/lib/pm/allocationReport";
+import type { ApproveResult, ReportDraft, ReportHistory } from "@/lib/pm/allocationReport";
 
 const BASE = ENDPOINTS.PM.ALLOCATION_REPORT;
 
@@ -18,10 +18,11 @@ export async function getDraft(tradeDate?: string): Promise<APIResult<ReportDraf
   } catch (e) { return failed(e); }
 }
 
-export async function getSnapshots(): Promise<APIResult<ReportSnapshot[]>> {
+export async function getHistory(sourceDay: string): Promise<APIResult<ReportHistory>> {
   try {
-    const r = await apiClient<{ snapshots: ReportSnapshot[] }>(`${BASE}/snapshots`);
-    return r.success ? { success: true, data: r.data.snapshots } : r;
+    return await apiClient<ReportHistory>(
+      `${BASE}/history?source_day=${encodeURIComponent(sourceDay)}`,
+    );
   } catch (e) { return failed(e); }
 }
 
