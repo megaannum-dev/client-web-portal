@@ -273,14 +273,85 @@ def test_bad_staff_id_is_422(session, world, activity):
     assert exc.value.status_code == 422
 
 
-def test_list_snapshots_joins_pc_status(session, world, activity):
+def test_snapshots_list_removed_from_service_and_repo():
+    from app.libs.allocation_report.repository import AllocationReportRepository
+
+    assert not hasattr(AllocationReportService, "list_snapshots")
+    assert not hasattr(AllocationReportRepository, "snapshots_with_status")
+
+
+def test_get_draft_out_includes_activity_days_holidays_and_latest_snapshot(session, world, activity):
+    prev_day = date(2027, 12, 3)  # Friday before SOURCE (Monday 2027-12-06)
+    activity[prev_day] = _facts(prev_day, "U1000001", "U1000002", "U1000003")
     activity[SOURCE] = _facts(SOURCE, "U1000001", "U1000002", "U1000003")
     service = AllocationReportService(session)
-    row = service.approve(TRADE, service.build_draft(TRADE).digest, _approver(session))
-    snap = service.list_snapshots().snapshots[0]
-    assert (snap.sequence, snap.approvedBy, snap.accountCount, snap.modelCount, snap.pc) == (1, "alice.pm", 3, 1, None)
+
+    before = service.get_draft_out()
+    assert before.activityDays == ["2027-12-06", "2027-12-03"]
+    assert "2026-12-25" in before.usHolidays and "2027-12-24" in before.usHolidays
+    assert before.latestSnapshot is None
+
+    row = service.approve(TRADE, before.draftDigest, _approver(session))
+    after = service.get_draft_out()
+    assert after.latestSnapshot is not None
+    assert (after.latestSnapshot.sequence, after.latestSnapshot.reportId, after.latestSnapshot.pc) == (
+        1, row.report_id, None,
+    )
+    assert after.latestSnapshot.sourceDay == "2027-12-06"
+
+
+def test_get_history_resolves_source_day_and_joins_pc_status(session, world, activity):
+    approver = _approver(session)
+    activity[SOURCE] = _facts(SOURCE, "U1000001", "U1000002", "U1000003")
+    service = AllocationReportService(session)
+
+    row = service.approve(TRADE, service.build_draft(TRADE).digest, approver)
     session.add(PcAllocationStatus(
-        snapshot_id=row.id, checked_at=datetime(2027, 12, 6, 9, 0), status="accepted", errors="[]", warnings="[]"
+        snapshot_id=row.id,
+        checked_at=datetime(2027, 12, 7, 9, 30),
+        status="accepted_with_warnings",
+        errors="[]",
+        warnings=json.dumps([
+            "accounts[1]: value at IB 400,000 is below 90% of its capital 500,000; a person decides before sizes change",
+            "file.sequence: jumped from 141 to 143",
+        ]),
     ))
     session.commit()
-    assert service.list_snapshots().snapshots[0].pc.status == "accepted"
+
+    hist = service.get_history(SOURCE)
+    assert (hist.sourceDay, hist.tradeDate) == ("2027-12-06", "2027-12-07")
+    assert hist.snapshot is not None
+    assert (hist.snapshot.sequence, hist.snapshot.approvedBy) == (1, "alice.pm")
+    assert len(hist.snapshot.content["accounts"]) == 3
+    assert hist.snapshot.pc is not None
+    assert hist.snapshot.pc.status == "accepted_with_warnings"
+    assert hist.snapshot.pc.warnings == [
+        "accounts[1]: value at IB 400,000 is below 90% of its capital 500,000; a person decides before sizes change",
+        "file.sequence: jumped from 141 to 143",
+    ]
+
+
+def test_get_history_unapproved_or_holiday_source_day_returns_none_snapshot(session, world, activity):
+    approver = _approver(session)
+    dec24 = date(2026, 12, 24)
+    dec25 = date(2026, 12, 25)  # Christmas (US holiday)
+    dec28 = date(2026, 12, 28)  # next trading day after dec24
+    activity[dec24] = _facts(dec24, "U1000001", "U1000002", "U1000003")
+    service = AllocationReportService(session)
+    doc = {
+        **service.build_draft(dec28).content,
+        "trade_date": dec28.isoformat(),
+        "report_id": str(uuid.uuid4()),
+        "sequence": 1,
+        "as_of": "2026-12-28T09:00:00+08:00",
+        "prepared_by": "crm",
+        "approved_by": approver.firebase_uid,
+    }
+    service.repo.insert_snapshot(dec28, 1, doc["report_id"], json.dumps(doc))
+    session.commit()
+
+    assert service.get_history(dec24).snapshot is not None
+    holiday_hist = service.get_history(dec25)
+    assert (holiday_hist.tradeDate, holiday_hist.snapshot) == (None, None)
+    unapproved = service.get_history(SOURCE)
+    assert (unapproved.tradeDate, unapproved.snapshot) == ("2027-12-07", None)

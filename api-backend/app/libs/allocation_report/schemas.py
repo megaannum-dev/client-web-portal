@@ -14,6 +14,24 @@ class IssueOut(BaseModel):
     message: str
 
 
+class PcStatusOut(BaseModel):
+    status: str
+    errors: list[str]
+    warnings: list[str]
+    checkedAt: datetime
+
+
+class SnapshotViewOut(BaseModel):
+    sequence: int
+    reportId: str
+    tradeDate: str
+    sourceDay: str
+    createdAt: datetime
+    approvedBy: str
+    content: dict[str, Any]
+    pc: PcStatusOut | None  # None until PC has checked it
+
+
 class DraftOut(BaseModel):
     tradeDate: str | None  # None when nonTradingDay is set or no statement archived
     sourceDay: str | None  # the statement day the draft is built from
@@ -24,6 +42,16 @@ class DraftOut(BaseModel):
     draftDigest: str | None
     errors: list[IssueOut]
     warnings: list[IssueOut]
+    activityDays: list[str]
+    usHolidays: list[str]
+    latestSnapshot: SnapshotViewOut | None = None
+
+
+class HistoryOut(BaseModel):
+    sourceDay: str
+    tradeDate: str | None
+    activityDays: list[str]
+    snapshot: SnapshotViewOut | None
 
 
 class ApproveIn(BaseModel):
@@ -35,25 +63,3 @@ class ApproveOut(BaseModel):
     sequence: int
     reportId: str
     tradeDate: str
-
-
-class PcStatusOut(BaseModel):
-    status: str
-    errors: Any
-    warnings: Any
-    checkedAt: datetime
-
-
-class SnapshotOut(BaseModel):
-    sequence: int
-    reportId: str
-    tradeDate: str
-    createdAt: datetime
-    approvedBy: str
-    modelCount: int
-    accountCount: int
-    pc: PcStatusOut | None  # None until PC has checked it
-
-
-class SnapshotListOut(BaseModel):
-    snapshots: list[SnapshotOut]

@@ -73,11 +73,13 @@ class AllocationReportRepository:
         )
         return {r[0] for r in rows}
 
-    def snapshots_with_status(self, limit: int) -> list[tuple[CrmAllocationSnapshot, PcAllocationStatus | None]]:
+    def snapshot_for_trade_date(
+        self, trade_date
+    ) -> tuple[CrmAllocationSnapshot, PcAllocationStatus | None] | None:
         return (
             self.db.query(CrmAllocationSnapshot, PcAllocationStatus)
             .outerjoin(PcAllocationStatus, PcAllocationStatus.snapshot_id == CrmAllocationSnapshot.id)
+            .filter(CrmAllocationSnapshot.trade_date == trade_date)
             .order_by(CrmAllocationSnapshot.sequence.desc())
-            .limit(limit)
-            .all()
+            .first()
         )

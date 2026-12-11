@@ -28,7 +28,7 @@ from app.core.signing import SigningUnavailable, body_sha256, sign
 from app.libs.allocation_report.capital import split_capital
 from app.libs.allocation_report.contract import PC_MODELS, Context, Issue, check_issues
 from app.libs.allocation_report.repository import AllocationReportRepository
-from app.libs.allocation_report.schemas import SnapshotListOut, SnapshotOut
+from app.libs.allocation_report.schemas import DraftOut, HistoryOut, PcStatusOut, SnapshotViewOut
 from app.libs.client_ib_accounts import BOOKS
 from app.models.onboarding import AllotRdmpKind, AllotRdmpStatus
 from app.models.users import User
@@ -42,6 +42,7 @@ _REDEEMING = (AllotRdmpStatus.AWAITING_PM, AllotRdmpStatus.AWAITING_CO, AllotRdm
 _PLACEHOLDER_PATHS = frozenset(
     f"document.{k}" for k in ("report_id", "sequence", "as_of", "prepared_by", "approved_by")
 )
+_US_HOLIDAY_STRS = sorted(d.isoformat() for d in US_HOLIDAYS)
 
 
 def _is_trading_day(day: date) -> bool:
@@ -277,29 +278,71 @@ class AllocationReportService:
             raise HTTPException(status.HTTP_409_CONFLICT, "Another report was approved at the same time; reload and try again") from None
         return row
 
-    # --- history -------------------------------------------------------------
+    # --- draft & history wire views ------------------------------------------
 
-    def list_snapshots(self, limit: int = 50) -> SnapshotListOut:
-        out = []
-        for snap, pc in self.repo.snapshots_with_status(limit):
-            doc = json.loads(snap.document)
-            out.append(
-                SnapshotOut(
-                    sequence=snap.sequence,
-                    reportId=snap.report_id,
-                    tradeDate=snap.trade_date.isoformat(),
-                    createdAt=snap.created_at,
-                    approvedBy=doc["approved_by"],
-                    modelCount=len(doc["models"]),
-                    accountCount=len(doc["accounts"]),
-                    pc=None
-                    if pc is None
-                    else {
-                        "status": pc.status,
-                        "errors": json.loads(pc.errors),
-                        "warnings": json.loads(pc.warnings),
-                        "checkedAt": pc.checked_at,
-                    },
-                )
-            )
-        return SnapshotListOut(snapshots=out)
+    def get_draft_out(self, trade_date: date | None = None) -> DraftOut:
+        d = self.build_draft(trade_date)
+        found = self.repo.snapshot_for_trade_date(d.trade_date) if d.trade_date else None
+        return DraftOut(
+            tradeDate=d.trade_date.isoformat() if d.trade_date else None,
+            sourceDay=d.source_day.isoformat() if d.source_day else None,
+            nonTradingDay=d.non_trading_day.isoformat() if d.non_trading_day else None,
+            activityMissing=d.activity_missing,
+            deadlineHkt=SNAPSHOT_DEADLINE_HKT.strftime("%H:%M"),
+            content=d.content,
+            draftDigest=d.digest,
+            errors=[e.as_dict() for e in d.errors],
+            warnings=[w.as_dict() for w in d.warnings],
+            activityDays=self._activity_days(),
+            usHolidays=_US_HOLIDAY_STRS,
+            latestSnapshot=self._snapshot_view(*found) if found else None,
+        )
+
+    def get_history(self, source_day: date) -> HistoryOut:
+        days = self._activity_days()
+        if not _is_trading_day(source_day):
+            return HistoryOut(sourceDay=source_day.isoformat(), tradeDate=None, activityDays=days, snapshot=None)
+        trade_date = next_trading_day(source_day)
+        found = self.repo.snapshot_for_trade_date(trade_date)
+        return HistoryOut(
+            sourceDay=source_day.isoformat(),
+            tradeDate=trade_date.isoformat(),
+            activityDays=days,
+            snapshot=self._snapshot_view(*found) if found else None,
+        )
+
+    @staticmethod
+    def _activity_days() -> list[str]:
+        return sorted({d.isoformat() for d in archived_activity_days()}, reverse=True)
+
+    @staticmethod
+    def _as_str_list(raw: str) -> list[str]:
+        parsed = json.loads(raw)
+        if not isinstance(parsed, list):
+            return []
+        return [x if isinstance(x, str) else json.dumps(x) for x in parsed]
+
+    @classmethod
+    def _snapshot_view(cls, snap, pc) -> SnapshotViewOut:
+        doc = json.loads(snap.document)
+        return SnapshotViewOut(
+            sequence=snap.sequence,
+            reportId=snap.report_id,
+            tradeDate=snap.trade_date.isoformat(),
+            sourceDay=previous_trading_day(snap.trade_date).isoformat(),
+            createdAt=snap.created_at,
+            approvedBy=doc["approved_by"],
+            content={
+                "fa_master": doc["fa_master"],
+                "models": doc["models"],
+                "accounts": doc["accounts"],
+            },
+            pc=None
+            if pc is None
+            else PcStatusOut(
+                status=pc.status,
+                errors=cls._as_str_list(pc.errors),
+                warnings=cls._as_str_list(pc.warnings),
+                checkedAt=pc.checked_at,
+            ),
+        )
