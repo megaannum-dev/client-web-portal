@@ -80,4 +80,67 @@ describe("U3 DateControl", () => {
     fireEvent.click(screen.getByRole("button", { name: "Clear" }));
     expect(onClear).toHaveBeenCalled();
   });
+
+  it("hides 'Select range' when onPickRange is omitted while still rendering Clear", () => {
+    const onClear = vi.fn();
+    render(
+      <DateControl
+        dateLabel="03 Jun 2026"
+        markedDates={new Set(["2026-06-03"])}
+        onPickDate={() => {}}
+        onClear={onClear}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "03 Jun 2026" }));
+    expect(screen.queryByText("Select range")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+    expect(onClear).toHaveBeenCalled();
+  });
+
+  it("highlights selectedDate in discrete mode and disables dates in disabledDates", () => {
+    render(
+      <DateControl
+        dateLabel="03 Jun 2026"
+        selectedDate="2026-06-03"
+        markedDates={new Set(["2026-06-03"])}
+        disabledDates={new Set(["2026-06-10"])}
+        disabledLegend="Greyed = weekend / US holiday / future"
+        onPickDate={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "03 Jun 2026" }));
+    expect(screen.getByRole("button", { name: "3" }).className).toContain("bg-primary");
+    expect(screen.getByRole("button", { name: "10" })).toBeDisabled();
+    expect(screen.getByText("Greyed = weekend / US holiday / future")).toBeInTheDocument();
+  });
+
+  it("computes today and initial month view in the specified timeZone independent of host OS timezone", () => {
+    // 2026-06-30T20:00:00Z is 2026-06-30 16:00 in America/New_York, and 2026-07-01 04:00 in Asia/Hong_Kong
+    vi.setSystemTime(new Date("2026-06-30T20:00:00Z"));
+    const { unmount } = render(
+      <DateControl
+        dateLabel="NY view"
+        markedDates={new Set()}
+        timeZone="America/New_York"
+        onPickDate={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "NY view" }));
+    expect(screen.getByText("June 2026")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "30" })).not.toBeDisabled();
+    unmount();
+
+    render(
+      <DateControl
+        dateLabel="HKT view"
+        markedDates={new Set()}
+        timeZone="Asia/Hong_Kong"
+        onPickDate={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "HKT view" }));
+    expect(screen.getByText("July 2026")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "1" })).not.toBeDisabled();
+    expect(screen.getByRole("button", { name: "2" })).toBeDisabled();
+  });
 });
