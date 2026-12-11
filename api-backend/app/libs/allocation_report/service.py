@@ -48,6 +48,10 @@ def _is_trading_day(day: date) -> bool:
     return day.weekday() < 5 and day not in US_HOLIDAYS
 
 
+def _today_hkt() -> date:
+    return datetime.now(_HKT).date()
+
+
 def previous_trading_day(day: date) -> date:
     day -= timedelta(days=1)
     while not _is_trading_day(day):
@@ -74,6 +78,7 @@ class Draft:
     own_errors: list[Issue] = field(default_factory=list)  # found while building, not by the contract checker
     ctx: Context | None = None
     next_sequence: int = 1
+    non_trading_day: date | None = None
 
 
 def _fa_master() -> str:
@@ -92,10 +97,10 @@ class AllocationReportService:
 
     def build_draft(self, trade_date: date | None = None) -> Draft:
         if trade_date is None:
-            days = archived_activity_days()
-            if not days:
-                return Draft(None, None, True)
-            trade_date = next_trading_day(max(days))
+            today = _today_hkt()
+            if not _is_trading_day(today):
+                return Draft(None, None, False, non_trading_day=today)
+            trade_date = today
         source_day = previous_trading_day(trade_date)
         try:
             facts = load_activity(source_day)
@@ -185,7 +190,7 @@ class AllocationReportService:
                     "capital_usd": float(capital),
                     "account_value_usd": float(ib_row.ending_value) if ib_row else 0.0,
                     "status": state,
-                    "effective_from": (ib_row.date_opened if ib_row else trade_date).isoformat(),
+                    "effective_from": trade_date.isoformat(),
                     "permissions": model.permissions or [],
                     "mandate_ok": sub.user_id in mandate_ok,
                     "change": change,
@@ -233,6 +238,10 @@ class AllocationReportService:
     # --- approve -------------------------------------------------------------
 
     def approve(self, trade_date: date, draft_digest: str, approver: User):
+        if not _is_trading_day(_today_hkt()):
+            raise HTTPException(
+                status.HTTP_409_CONFLICT, "No allocation report can be approved on a weekend or US market holiday"
+            )
         draft = self.build_draft(trade_date)
         if draft.activity_missing or draft.digest != draft_digest:
             raise HTTPException(

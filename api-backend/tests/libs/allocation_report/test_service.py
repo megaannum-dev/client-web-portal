@@ -48,6 +48,7 @@ def env(tmp_path, monkeypatch):
     _reset()
     signing.ensure_key("test-key")
     monkeypatch.setattr(svc, "_fa_master", lambda: FA)
+    monkeypatch.setattr(svc, "_today_hkt", lambda: TRADE)
     yield
     _reset()
 
@@ -69,7 +70,7 @@ def activity(monkeypatch):
 
 def _facts(day: date, *accounts: str) -> ActivityFacts:
     return ActivityFacts(
-        FA, day, tuple(ActivityAccount(a, date(2027, 1, 4), Decimal("1000000.50")) for a in accounts)
+        FA, day, tuple(ActivityAccount(a, Decimal("1000000.50")) for a in accounts)
     )
 
 
@@ -140,7 +141,7 @@ def test_draft_rows_split_and_first_report_is_all_new(session, world, activity):
     assert rows["U1000003"]["capital_usd"] == 500_000
     r = rows["U1000001"]
     assert (r["client_ref"], r["model_code"], r["account_value_usd"]) == ("C-1ABCDEF", "DIV", 1000000.5)
-    assert (r["status"], r["change"], r["effective_from"], r["mandate_ok"]) == ("new", "new", "2027-01-04", True)
+    assert (r["status"], r["change"], r["effective_from"], r["mandate_ok"]) == ("new", "new", "2027-12-07", True)
     assert r["permissions"] == ["stocks", "options"]
     assert draft.content["models"] == [{"model_code": "DIV", "capital_total_usd": 2_000_000, "account_count": 3}]
     assert draft.digest and "report_id" not in draft.content and "integrity" not in draft.content
@@ -189,11 +190,32 @@ def test_activity_missing(session, world, activity):
     assert AllocationReportService(session).build_draft(None).activity_missing
 
 
-def test_default_trade_date_is_next_trading_day_after_newest_statement(session, world, activity):
-    friday = date(2027, 12, 10)
-    activity[friday] = _facts(friday, "U1000001", "U1000002", "U1000003")
+def test_default_draft_uses_today_hkt_and_previous_trading_day_after_holiday(session, world, activity, monkeypatch):
+    # 2026-01-19 is Monday MLK Day (US holiday); 2026-01-20 is Tuesday, whose previous trading day is Friday 2026-01-16
+    fri = date(2026, 1, 16)
+    tue = date(2026, 1, 20)
+    activity[fri] = _facts(fri, "U1000001", "U1000002", "U1000003")
+    monkeypatch.setattr(svc, "_today_hkt", lambda: tue)
     draft = AllocationReportService(session).build_draft(None)
-    assert (draft.source_day, draft.trade_date) == (friday, date(2027, 12, 13))
+    assert (draft.source_day, draft.trade_date, draft.non_trading_day) == (fri, tue, None)
+    assert not draft.activity_missing and draft.content is not None
+
+
+def test_us_holiday_opens_no_draft_and_blocks_approve(session, world, activity, monkeypatch):
+    activity[SOURCE] = _facts(SOURCE, "U1000001", "U1000002", "U1000003")
+    service = AllocationReportService(session)
+    digest = service.build_draft(TRADE).digest
+    # 2027-12-24 is a US holiday in us_holiday.json
+    holiday = date(2027, 12, 24)
+    monkeypatch.setattr(svc, "_today_hkt", lambda: holiday)
+    draft = service.build_draft(None)
+    assert draft.non_trading_day == holiday
+    assert draft.trade_date is None and draft.source_day is None
+    assert not draft.activity_missing and draft.content is None and draft.digest is None
+    with pytest.raises(HTTPException) as exc:
+        service.approve(TRADE, digest, _approver(session))
+    assert exc.value.status_code == 409
+    assert session.query(CrmAllocationSnapshot).count() == 0
 
 
 def test_account_missing_from_statement_is_an_error(session, world, activity):

@@ -32,6 +32,7 @@ def get_draft(
     return DraftOut(
         tradeDate=d.trade_date.isoformat() if d.trade_date else None,
         sourceDay=d.source_day.isoformat() if d.source_day else None,
+        nonTradingDay=d.non_trading_day.isoformat() if d.non_trading_day else None,
         activityMissing=d.activity_missing,
         deadlineHkt=SNAPSHOT_DEADLINE_HKT.strftime("%H:%M"),
         content=d.content,
