@@ -112,6 +112,9 @@ export function PcStatusWidget({
                   Snapshot <b className="text-on-surface">#{snap.sequence}</b> · Trade date{" "}
                   <b className="text-on-surface">{snap.trade_date}</b> · Approved by{" "}
                   <b className="text-on-surface">{snap.approved_by ?? "—"}</b>
+                  {snap.as_of && (
+                    <> · {new Date(snap.as_of).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</>
+                  )}
                   {shortId && (
                     <>
                       {" "}

@@ -50,9 +50,9 @@ function ReportBody({ snapshot }: { snapshot: SnapshotView }) {
   return (
     <>
       <div className="grid grid-cols-2 gap-3.5 md:grid-cols-4">
-        {snapshot.models.map((m) => (
+        {snapshot.models.map((m, idx) => (
           <div
-            key={m.model_code}
+            key={`${m.model_code}-${idx}`}
             className="rounded-[14px] border border-outline-variant bg-surface-lowest px-4 py-3.5 shadow-card"
           >
             <div className="text-[12px] font-semibold text-secondary">
@@ -91,9 +91,9 @@ function ReportBody({ snapshot }: { snapshot: SnapshotView }) {
               </tr>
             </thead>
             <tbody>
-              {snapshot.accounts.map((a) => (
+              {snapshot.accounts.map((a, idx) => (
                 <tr
-                  key={`${a.ib_account}|${a.model_code}`}
+                  key={`${a.ib_account}|${a.model_code}|${idx}`}
                   className="border-t border-outline-variant"
                 >
                   <td className={`${TD} font-mono`}>{a.ib_account}</td>
@@ -211,11 +211,12 @@ export function AllocationReportClient({
       return;
     }
     setConfirming(false);
-    if (r.code === "HTTP_409")
-      toast.error(
-        "The draft changed (or another report was just approved). Reload and review again.",
-      );
-    else toast.error(r.error ?? "Approval failed.");
+    toast.error(
+      r.error ||
+        (r.code === "HTTP_409"
+          ? "Approval conflict. Reload and review again."
+          : "Approval failed."),
+    );
     void reload();
     router.refresh();
   };

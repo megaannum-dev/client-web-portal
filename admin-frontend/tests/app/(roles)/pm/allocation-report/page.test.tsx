@@ -2,7 +2,15 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mockRefresh = vi.fn();
+const mockToastError = vi.fn();
+const mockToastSuccess = vi.fn();
 
+vi.mock("sonner", () => ({
+  toast: {
+    error: (...args: unknown[]) => mockToastError(...args),
+    success: (...args: unknown[]) => mockToastSuccess(...args),
+  },
+}));
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ refresh: mockRefresh }),
 }));
@@ -367,5 +375,28 @@ describe("AllocationReportPage (RSC + Client Shell)", () => {
       screen.getByRole("button", { name: /Back to current draft/i }),
     );
     expect(screen.getByText("U1000001")).toBeInTheDocument();
+  });
+
+  it("surfaces the backend HTTP_409 conflict detail instead of an obsolete digest message", async () => {
+    vi.mocked(approveReport).mockResolvedValueOnce({
+      success: false,
+      code: "HTTP_409",
+      error: "The draft trade date has already passed; reload and review again",
+    });
+
+    const page = await AllocationReportPage();
+    render(page);
+
+    fireEvent.click(screen.getByRole("button", { name: /Approve & sign/i }));
+    const modalButtons = screen.getAllByRole("button", {
+      name: /Approve & sign/i,
+    });
+    fireEvent.click(modalButtons[modalButtons.length - 1]);
+
+    await waitFor(() => {
+      expect(mockToastError).toHaveBeenCalledWith(
+        "The draft trade date has already passed; reload and review again",
+      );
+    });
   });
 });
