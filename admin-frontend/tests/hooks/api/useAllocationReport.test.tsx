@@ -13,101 +13,142 @@ import {
   getHistory,
 } from "@/app/(roles)/pm/allocation-report/actions";
 import { useAllocationReport } from "@/hooks/api/useAllocationReport";
-import type { ReportDraft, ReportHistory, SnapshotView } from "@/lib/pm/allocationReport";
+import type {
+  ReportDraft,
+  ReportHistory,
+  SnapshotView,
+} from "@/lib/pm/allocationReport";
 
-const SAMPLE_SNAPSHOT: SnapshotView = {
+const UNSIGNED_DRAFT_SNAPSHOT: SnapshotView = {
+  schema_version: "1.0",
+  report_type: "allocation_report",
   sequence: 7,
-  reportId: "00000000-0000-0000-0000-000000000007",
-  tradeDate: "2026-12-11",
-  sourceDay: "2026-12-10",
-  createdAt: "2026-12-11T09:15:00+08:00",
-  approvedBy: "alice.pm",
-  content: {
-    fa_master: "F9999999",
-    models: [{ model_code: "DIV", capital_total_usd: 1_000_000, account_count: 1 }],
-    accounts: [
-      {
-        ib_account: "U1000001",
-        client_ref: "C-1ABCDEF",
-        model_code: "DIV",
-        capital_usd: 1_000_000,
-        account_value_usd: 1_010_000,
-        status: "active",
-        effective_from: "2026-12-11",
-        permissions: ["stocks"],
-        mandate_ok: true,
-        change: "none",
-      },
-    ],
+  trade_date: "2026-12-11",
+  fa_master: "F9999999",
+  prepared_by: "crm-system",
+  models: [
+    { model_code: "DIV", capital_total_usd: 1_000_000, account_count: 1 },
+  ],
+  accounts: [
+    {
+      ib_account: "U1000001",
+      client_ref: "C-1ABCDEF",
+      model_code: "DIV",
+      capital_usd: 1_000_000,
+      account_value_usd: 1_010_000,
+      status: "active",
+      effective_from: "2026-12-11",
+      permissions: ["stocks"],
+      mandate_ok: true,
+      change: "none",
+    },
+  ],
+};
+
+const SIGNED_SNAPSHOT: SnapshotView = {
+  ...UNSIGNED_DRAFT_SNAPSHOT,
+  report_id: "00000000-0000-0000-0000-000000000007",
+  as_of: "2026-12-11T09:15:00+08:00",
+  approved_by: "alice.pm",
+  integrity: {
+    body_sha256: "a".repeat(64),
+    key_id: "crm-prod-1",
+    signature: "sig-base64",
   },
   pc: null,
 };
 
 const SAMPLE_DRAFT: ReportDraft = {
-  tradeDate: "2026-12-11",
-  sourceDay: "2026-12-10",
-  nonTradingDay: null,
+  draft: UNSIGNED_DRAFT_SNAPSHOT,
+  snapshots: [],
   activityMissing: false,
+  nonTradingDay: null,
   deadlineHkt: "17:00",
-  content: SAMPLE_SNAPSHOT.content,
-  draftDigest: "d".repeat(64),
-  errors: [],
-  warnings: [],
   activityDays: ["2026-12-10", "2026-12-09"],
   usHolidays: ["2026-12-25"],
-  latestSnapshot: null,
 };
 
 const SAMPLE_HISTORY: ReportHistory = {
   sourceDay: "2026-12-09",
   tradeDate: "2026-12-10",
-  activityDays: ["2026-12-10", "2026-12-09"],
-  snapshot: { ...SAMPLE_SNAPSHOT, sequence: 6, tradeDate: "2026-12-10", sourceDay: "2026-12-09" },
+  snapshots: [
+    {
+      ...SIGNED_SNAPSHOT,
+      sequence: 6,
+      trade_date: "2026-12-10",
+      report_id: "00000000-0000-0000-0000-000000000006",
+    },
+  ],
 };
 
 describe("useAllocationReport", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(getDraft).mockResolvedValue({ success: true, data: SAMPLE_DRAFT });
-    vi.mocked(getHistory).mockResolvedValue({ success: true, data: SAMPLE_HISTORY });
+    vi.mocked(getHistory).mockResolvedValue({
+      success: true,
+      data: SAMPLE_HISTORY,
+    });
     vi.mocked(approveReport).mockResolvedValue({
       success: true,
-      data: { sequence: 7, reportId: SAMPLE_SNAPSHOT.reportId, tradeDate: "2026-12-11" },
+      data: {
+        sequence: 7,
+        reportId: "00000000-0000-0000-0000-000000000007",
+        tradeDate: "2026-12-11",
+      },
     });
   });
 
-  it("loads draft on mount without calling getHistory", async () => {
+  it("uses prefetched initial draft without calling getDraft on mount and clones cachedDraft JSON", () => {
+    const mutableDraftInput: ReportDraft = JSON.parse(
+      JSON.stringify(SAMPLE_DRAFT),
+    );
+    const { result } = renderHook(() =>
+      useAllocationReport({ draft: mutableDraftInput, error: null }),
+    );
+
+    expect(result.current.loading).toBe(false);
+    expect(getDraft).not.toHaveBeenCalled();
+    expect(getHistory).not.toHaveBeenCalled();
+    expect(result.current.draft).toEqual(SAMPLE_DRAFT);
+    expect(result.current.cachedDraft).toEqual(UNSIGNED_DRAFT_SNAPSHOT);
+    expect(result.current.cachedDraft).not.toBe(mutableDraftInput.draft);
+  });
+
+  it("loads draft on mount when no initial argument is provided and caches SnapshotView JSON", async () => {
     const { result } = renderHook(() => useAllocationReport());
 
     await waitFor(() => expect(result.current.loading).toBe(false));
     expect(getDraft).toHaveBeenCalledTimes(1);
     expect(getHistory).not.toHaveBeenCalled();
-    expect(result.current.draft?.activityDays).toEqual(["2026-12-10", "2026-12-09"]);
+    expect(result.current.draft?.activityDays).toEqual([
+      "2026-12-10",
+      "2026-12-09",
+    ]);
     expect(result.current.draft?.usHolidays).toEqual(["2026-12-25"]);
+    expect(result.current.cachedDraft).toEqual(UNSIGNED_DRAFT_SNAPSHOT);
     expect(result.current.pickedDay).toBeNull();
   });
 
-  it("fetches history when pickedDay is set and clears when reset to null", async () => {
+  it("passes cached SnapshotView JSON to approveReport (no draftDigest) and reloads draft snapshots", async () => {
+    const mutableFetched: ReportDraft = JSON.parse(JSON.stringify(SAMPLE_DRAFT));
+    vi.mocked(getDraft).mockResolvedValueOnce({
+      success: true,
+      data: mutableFetched,
+    });
+
     const { result } = renderHook(() => useAllocationReport());
     await waitFor(() => expect(result.current.loading).toBe(false));
 
-    act(() => result.current.setPickedDay("2026-12-09"));
-    await waitFor(() => expect(result.current.historyLoading).toBe(false));
-    expect(getHistory).toHaveBeenCalledWith("2026-12-09");
-    expect(result.current.history?.snapshot?.sequence).toBe(6);
-
-    act(() => result.current.setPickedDay(null));
-    expect(result.current.pickedDay).toBeNull();
-    expect(result.current.history).toBeNull();
-  });
-
-  it("reloads draft after approve() succeeds so latestSnapshot updates", async () => {
-    const { result } = renderHook(() => useAllocationReport());
-    await waitFor(() => expect(result.current.loading).toBe(false));
+    // Mutate the original object reference after fetch to prove request-time JSON clone is sent
+    mutableFetched.draft!.fa_master = "MUTATED";
 
     vi.mocked(getDraft).mockResolvedValueOnce({
       success: true,
-      data: { ...SAMPLE_DRAFT, latestSnapshot: SAMPLE_SNAPSHOT },
+      data: {
+        ...SAMPLE_DRAFT,
+        snapshots: [SIGNED_SNAPSHOT],
+      },
     });
 
     let outcome: { success: boolean } | undefined;
@@ -116,7 +157,44 @@ describe("useAllocationReport", () => {
     });
 
     expect(outcome?.success).toBe(true);
-    expect(approveReport).toHaveBeenCalledWith("2026-12-11", "d".repeat(64));
-    expect(result.current.draft?.latestSnapshot?.sequence).toBe(7);
+    expect(approveReport).toHaveBeenCalledTimes(1);
+    expect(approveReport).toHaveBeenCalledWith(UNSIGNED_DRAFT_SNAPSHOT);
+    expect(result.current.draft?.snapshots).toHaveLength(1);
+    expect(result.current.draft?.snapshots[0].report_id).toBe(
+      "00000000-0000-0000-0000-000000000007",
+    );
+  });
+
+  it("returns failure without calling approveReport when cachedDraft is null", async () => {
+    const { result } = renderHook(() =>
+      useAllocationReport({
+        draft: { ...SAMPLE_DRAFT, draft: null, activityMissing: true },
+        error: null,
+      }),
+    );
+
+    let outcome: { success: boolean; error?: string } | undefined;
+    await act(async () => {
+      outcome = await result.current.approve();
+    });
+
+    expect(outcome).toEqual({ success: false, error: "No draft to approve." });
+    expect(approveReport).not.toHaveBeenCalled();
+  });
+
+  it("fetches ReportHistory snapshots array when pickedDay is set and clears when reset to null", async () => {
+    const { result } = renderHook(() =>
+      useAllocationReport({ draft: SAMPLE_DRAFT, error: null }),
+    );
+
+    act(() => result.current.setPickedDay("2026-12-09"));
+    await waitFor(() => expect(result.current.historyLoading).toBe(false));
+    expect(getHistory).toHaveBeenCalledWith("2026-12-09");
+    expect(result.current.history?.snapshots).toHaveLength(1);
+    expect(result.current.history?.snapshots[0].sequence).toBe(6);
+
+    act(() => result.current.setPickedDay(null));
+    expect(result.current.pickedDay).toBeNull();
+    expect(result.current.history).toBeNull();
   });
 });

@@ -1,9 +1,9 @@
-// Hand-written wire types for /api/pm/allocation-report (no codegen). The envelope is camelCase;
-// `content` is the contract body in its own snake_case.
-export interface ReportIssue {
-  code: string;
-  path: string;
-  message: string;
+// Hand-written wire types for /api/pm/allocation-report (no codegen).
+// Envelope fields are camelCase; SnapshotView is the allocation_report v1.0 contract body in snake_case.
+export interface ReportModel {
+  model_code: string;
+  capital_total_usd: number;
+  account_count: number;
 }
 
 export interface ReportAccount {
@@ -17,19 +17,14 @@ export interface ReportAccount {
   permissions: string[];
   mandate_ok: boolean;
   change: string;
+  note?: string;
   cash_date?: string;
 }
 
-export interface ReportModel {
-  model_code: string;
-  capital_total_usd: number;
-  account_count: number;
-}
-
-export interface ReportContent {
-  fa_master: string;
-  models: ReportModel[];
-  accounts: ReportAccount[];
+export interface SnapshotIntegrity {
+  body_sha256: string;
+  key_id: string;
+  signature: string;
 }
 
 export interface PcStatus {
@@ -40,36 +35,35 @@ export interface PcStatus {
 }
 
 export interface SnapshotView {
+  schema_version: string;
+  report_type: string;
+  report_id?: string;
   sequence: number;
-  reportId: string;
-  tradeDate: string;
-  sourceDay: string;
-  createdAt: string;
-  approvedBy: string;
-  content: ReportContent;
-  pc: PcStatus | null;
+  trade_date: string;
+  as_of?: string;
+  fa_master: string;
+  prepared_by: string;
+  approved_by?: string;
+  models: ReportModel[];
+  accounts: ReportAccount[];
+  integrity?: SnapshotIntegrity;
+  pc?: PcStatus | null;
 }
 
 export interface ReportDraft {
-  tradeDate: string | null;
-  sourceDay: string | null;
-  nonTradingDay: string | null;
+  draft: SnapshotView | null;
+  snapshots: SnapshotView[];
   activityMissing: boolean;
+  nonTradingDay: string | null;
   deadlineHkt: string;
-  content: ReportContent | null;
-  draftDigest: string | null;
-  errors: ReportIssue[];
-  warnings: ReportIssue[];
   activityDays: string[];
   usHolidays: string[];
-  latestSnapshot: SnapshotView | null;
 }
 
 export interface ReportHistory {
   sourceDay: string;
   tradeDate: string | null;
-  activityDays: string[];
-  snapshot: SnapshotView | null;
+  snapshots: SnapshotView[];
 }
 
 export interface ApproveResult {
