@@ -1,17 +1,16 @@
 """Allocation report service.
 
-build_draft() assembles the day's `allocation_report` body from the archived Activity Flex statement
-(previous trading day) plus DB data and self-checks it. approve() rebuilds, signs and inserts it into
-crm_allocation_snapshots. Nothing is stored before approval: the draft is recomputed on every read.
+get_draft_out() assembles the day's live `allocation_report` draft from the archived Activity Flex
+statement (previous trading day) plus DB data alongside any snapshots already stored for the trade date.
+approve() signs and stores the submitted SnapshotViewOut directly without rebuilding or blocking on
+contract errors (contract validation runs client-side in RSC and downstream in PC).
 """
 
 from __future__ import annotations
 
 import json
-import re
 import uuid
 from collections import defaultdict
-from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
@@ -24,24 +23,25 @@ from app.core.config import get_settings
 from app.core.crm_contract import US_HOLIDAYS
 from app.core.flex_activity import archived_activity_days, load_activity
 from app.core.flex_query import FlexUnavailable
-from app.core.signing import SigningUnavailable, body_sha256, sign
-from app.libs.allocation_report.utils import split_capital
-from app.libs.allocation_report.contract import PC_MODELS, Context, Issue, check_issues
+from app.core.signing import SigningUnavailable, sign
 from app.libs.allocation_report.repository import AllocationReportRepository
-from app.libs.allocation_report.schemas import DraftOut, HistoryOut, PcStatusOut, SnapshotViewOut
+from app.libs.allocation_report.schemas import (
+    AllocationAccountOut,
+    AllocationModelOut,
+    DraftOut,
+    HistoryOut,
+    PcStatusOut,
+    SnapshotViewOut,
+)
+from app.libs.allocation_report.utils import split_capital
 from app.libs.client_ib_accounts import BOOKS
+from app.models.allocation_report import CrmAllocationSnapshot
 from app.models.onboarding import AllotRdmpKind, AllotRdmpStatus
 from app.models.users import User
 
-_NY = ZoneInfo("America/New_York")
 _HKT = ZoneInfo("Asia/Hong_Kong")
 SNAPSHOT_DEADLINE_HKT = time(17, 0)
-_STAFF_ID = re.compile(r"^[A-Za-z0-9._-]{2,40}$")
 _REDEEMING = (AllotRdmpStatus.AWAITING_PM, AllotRdmpStatus.AWAITING_CO, AllotRdmpStatus.APPROVED)
-# Preview-only envelope values; an issue about these says nothing about the draft.
-_PLACEHOLDER_PATHS = frozenset(
-    f"document.{k}" for k in ("report_id", "sequence", "as_of", "prepared_by", "approved_by")
-)
 _US_HOLIDAY_STRS = sorted(d.isoformat() for d in US_HOLIDAYS)
 
 
@@ -67,25 +67,12 @@ def next_trading_day(day: date) -> date:
     return day
 
 
-@dataclass
-class Draft:
-    trade_date: date | None
-    source_day: date | None
-    activity_missing: bool
-    content: dict | None = None
-    digest: str | None = None
-    errors: list[Issue] = field(default_factory=list)
-    warnings: list[Issue] = field(default_factory=list)
-    own_errors: list[Issue] = field(default_factory=list)  # found while building, not by the contract checker
-    ctx: Context | None = None
-    next_sequence: int = 1
-    non_trading_day: date | None = None
-
-
 def _fa_master() -> str:
     masters = get_settings().ib_accounts
     if len(masters) != 1:
-        raise RuntimeError(f"allocation report needs exactly one FA master in settings.ib_accounts, got {sorted(masters)}")
+        raise RuntimeError(
+            f"allocation report needs exactly one FA master in settings.ib_accounts, got {sorted(masters)}"
+        )
     return next(iter(masters))
 
 
@@ -94,62 +81,78 @@ class AllocationReportService:
         self.db = db
         self.repo = AllocationReportRepository(db)
 
-    # --- draft ---------------------------------------------------------------
+    # --- draft & history wire views ------------------------------------------
 
-    def build_draft(self, trade_date: date | None = None) -> Draft:
+    def get_draft_out(self, trade_date: date | None = None) -> DraftOut:
+        deadline = SNAPSHOT_DEADLINE_HKT.strftime("%H:%M")
+        activity_days = self._activity_days()
+
         if trade_date is None:
             today = _today_hkt()
             if not _is_trading_day(today):
-                return Draft(None, None, False, non_trading_day=today)
+                return DraftOut(
+                    draft=None,
+                    snapshots=[],
+                    activityMissing=False,
+                    nonTradingDay=today.isoformat(),
+                    deadlineHkt=deadline,
+                    activityDays=activity_days,
+                    usHolidays=_US_HOLIDAY_STRS,
+                )
             trade_date = today
+        elif not _is_trading_day(trade_date):
+            return DraftOut(
+                draft=None,
+                snapshots=[],
+                activityMissing=False,
+                nonTradingDay=trade_date.isoformat(),
+                deadlineHkt=deadline,
+                activityDays=activity_days,
+                usHolidays=_US_HOLIDAY_STRS,
+            )
+
+        snaps = [self._snapshot_view(s, pc) for s, pc in self.repo.snapshots_for_trade_date(trade_date)]
         source_day = previous_trading_day(trade_date)
         try:
             facts = load_activity(source_day)
         except FlexUnavailable:
-            return Draft(trade_date, source_day, True)
+            return DraftOut(
+                draft=None,
+                snapshots=snaps,
+                activityMissing=True,
+                nonTradingDay=None,
+                deadlineHkt=deadline,
+                activityDays=activity_days,
+                usHolidays=_US_HOLIDAY_STRS,
+            )
 
-        fa_master = _fa_master()
-        own: list[Issue] = []
-        if facts.fa_master != fa_master:
-            own.append(Issue("master.activity_mismatch", "document.fa_master", "the activity statement is for another master account"))
-        latest = self.repo.latest_snapshot()
-        previous = json.loads(latest.document) if latest else None
-        models, accounts, missing = self._rows(trade_date, facts, previous, own)
-        content = {
-            "schema_version": "1.0",
-            "report_type": "allocation_report",
-            "trade_date": trade_date.isoformat(),
-            "fa_master": fa_master,
-            "models": models,
-            "accounts": accounts,
-        }
-        own += [
-            Issue("account.not_in_ib", f"document.accounts[{i}].account_value_usd", "not in the activity statement; value taken as 0")
-            for i, a in enumerate(accounts)
-            if a["ib_account"] in missing
-        ]
-        ctx = Context(fa_master, {a.ib_account for a in facts.accounts}, today=datetime.now(_NY).date(), previous=previous)
-        next_sequence = latest.sequence + 1 if latest else 1
-        preview = {
-            **content,
-            "report_id": str(uuid.uuid4()),
-            "sequence": next_sequence,
-            "as_of": datetime.now(_HKT).isoformat(timespec="seconds"),
-            "prepared_by": "crm",
-            "approved_by": "pending-approver",
-        }
-        preview["integrity"] = {"body_sha256": body_sha256(preview)}
-        errors, warnings = check_issues(preview, ctx, signed=False)
-        own = list(dict.fromkeys(own))
-        return Draft(
-            trade_date, source_day, False, content, body_sha256(content),
-            errors=own + [e for e in errors if e.path not in _PLACEHOLDER_PATHS],
-            warnings=[w for w in warnings if w.path not in _PLACEHOLDER_PATHS],
-            own_errors=own, ctx=ctx, next_sequence=next_sequence,
+        latest_accepted = self.repo.latest_accepted_snapshot()
+        previous = json.loads(latest_accepted.document) if latest_accepted else None
+        next_sequence = latest_accepted.sequence + 1 if latest_accepted else 1
+        models, accounts = self._rows(trade_date, facts, previous)
+        live = SnapshotViewOut(
+            schema_version="1.0",
+            report_type="allocation_report",
+            sequence=next_sequence,
+            trade_date=trade_date.isoformat(),
+            fa_master=_fa_master(),
+            prepared_by="crm",
+            models=models,
+            accounts=accounts,
+        )
+        return DraftOut(
+            draft=live,
+            snapshots=snaps,
+            activityMissing=False,
+            nonTradingDay=None,
+            deadlineHkt=deadline,
+            activityDays=activity_days,
+            usHolidays=_US_HOLIDAY_STRS,
         )
 
-    def _rows(self, trade_date: date, facts, previous: dict | None, own: list[Issue]):
-        """(models, accounts, ib accounts missing from the statement). Issues found on the way go to `own`."""
+    def _rows(
+        self, trade_date: date, facts, previous: dict | None
+    ) -> tuple[list[AllocationModelOut], list[AllocationAccountOut]]:
         subs = self.repo.live_subscriptions()
         user_ids = {s.user_id for s, _ in subs}
         by_sub = defaultdict(list)
@@ -160,54 +163,56 @@ class AllocationReportService:
         events = defaultdict(list)
         for e in self.repo.allotments_redemptions(user_ids):
             events[(e.user_id, e.model_id)].append(e)
-        prev_accounts = {a["ib_account"] for a in previous["accounts"]} if previous else set()
+        prev_accounts = {a["ib_account"] for a in previous.get("accounts", [])} if previous else set()
         in_ib = {a.ib_account: a for a in facts.accounts}
 
-        accounts, missing = [], set()
+        accounts: list[dict] = []
         for sub, model in subs:
-            if not model.code:
-                own.append(Issue("model.no_code", "draft.models", "a live model with subscribers has no model code"))
+            if model.model_size is None or model.model_size <= 0:
                 continue
-            if model.model_size is None:
-                own.append(Issue("model.no_size", "draft.models", "a live model with subscribers has no size"))
-                continue
-            ibs = [a.ib_account for a in sorted(by_sub[(sub.user_id, sub.model_id)], key=lambda a: BOOKS.index(a.book))]
+            model_code = model.code or ""
+            ibs = [
+                a.ib_account
+                for a in sorted(by_sub[(sub.user_id, sub.model_id)], key=lambda a: BOOKS.index(a.book))
+            ]
             if not ibs:
                 continue
             try:
-                split = split_capital(sub.multiplier * model.model_size, ibs, PC_MODELS.get(model.code, Decimal(0)))
-            except ValueError:  # CapitalBelowMinimum; caught as ValueError so this file names only split_capital
-                own.append(Issue("capital.below_minimum", "draft.subscriptions", "a subscription's capital is below the model minimum for its accounts"))
+                split = split_capital(sub.multiplier * model.model_size, ibs, model.model_size)
+            except ValueError:  # CapitalBelowMinimum
                 continue
             for ib, capital in split.items():
-                state, change, cash_date = self._state(events[(sub.user_id, sub.model_id)], ib, trade_date, prev_accounts)
+                state, change, cash_date = self._state(
+                    events[(sub.user_id, sub.model_id)], ib, trade_date, prev_accounts
+                )
                 ib_row = in_ib.get(ib)
-                if ib_row is None:
-                    missing.add(ib)
-                row = {
+                row: dict = {
                     "ib_account": ib,
                     "client_ref": refs.get(sub.user_id, ""),
-                    "model_code": model.code,
+                    "model_code": model_code,
                     "capital_usd": float(capital),
                     "account_value_usd": float(ib_row.ending_value) if ib_row else 0.0,
                     "status": state,
                     "effective_from": trade_date.isoformat(),
-                    "permissions": model.permissions or [],
+                    "permissions": list(model.permissions or []),
                     "mandate_ok": sub.user_id in mandate_ok,
                     "change": change,
                 }
                 if cash_date:
                     row["cash_date"] = cash_date
                 accounts.append(row)
+
         accounts.sort(key=lambda a: (a["model_code"], a["ib_account"]))
         totals = defaultdict(lambda: [Decimal(0), 0])
         for a in accounts:
             totals[a["model_code"]][0] += Decimal(str(a["capital_usd"]))
             totals[a["model_code"]][1] += 1
         models = [
-            {"model_code": c, "capital_total_usd": float(t), "account_count": n} for c, (t, n) in sorted(totals.items())
+            AllocationModelOut(model_code=c, capital_total_usd=float(t), account_count=n)
+            for c, (t, n) in sorted(totals.items())
         ]
-        return models, accounts, missing
+        account_models = [AllocationAccountOut(**a) for a in accounts]
+        return models, account_models
 
     @staticmethod
     def _state(events, ib: str, trade_date: date, prev_accounts: set[str]) -> tuple[str, str, str | None]:
@@ -217,7 +222,6 @@ class AllocationReportService:
                 e.status == AllotRdmpStatus.PENDING
                 or (
                     e.status == AllotRdmpStatus.ACKNOWLEDGED
-                    # acknowledged and not yet settled; with no expected date it stays "adding"
                     and (e.expected_cash_in is None or e.expected_cash_in.date() >= trade_date)
                 )
             ):
@@ -238,77 +242,68 @@ class AllocationReportService:
 
     # --- approve -------------------------------------------------------------
 
-    def approve(self, trade_date: date, draft_digest: str, approver: User):
-        if not _is_trading_day(_today_hkt()):
+    def approve(self, draft_in: SnapshotViewOut, approver: User) -> CrmAllocationSnapshot:
+        today = _today_hkt()
+        if not _is_trading_day(today):
             raise HTTPException(
-                status.HTTP_409_CONFLICT, "No allocation report can be approved on a weekend or US market holiday"
+                status.HTTP_409_CONFLICT,
+                "No allocation report can be approved on a weekend or US market holiday",
             )
-        draft = self.build_draft(trade_date)
-        if draft.activity_missing or draft.digest != draft_digest:
+        try:
+            td = date.fromisoformat(draft_in.trade_date)
+        except ValueError:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Invalid trade_date") from None
+        if td < today:
             raise HTTPException(
-                status.HTTP_409_CONFLICT, "The draft changed or its activity statement is not available; reload and review again"
+                status.HTTP_409_CONFLICT,
+                "The draft trade date has already passed; reload and review again",
             )
-        staff_id = approver.firebase_uid
-        if not _STAFF_ID.match(staff_id or ""):
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Your staff id cannot be used as approved_by")
+        if td > today or not _is_trading_day(td):
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "Allocation reports can only be approved for the current US trading day",
+            )
+
+        latest_accepted = self.repo.latest_accepted_snapshot()
+        next_sequence = latest_accepted.sequence + 1 if latest_accepted else 1
+        report_id = draft_in.report_id or str(uuid.uuid4())
         doc = {
-            **draft.content,
-            "report_id": str(uuid.uuid4()),
-            "sequence": draft.next_sequence,
+            "schema_version": draft_in.schema_version,
+            "report_type": draft_in.report_type,
+            "report_id": report_id,
+            "sequence": next_sequence,
+            "trade_date": td.isoformat(),
             "as_of": datetime.now(_HKT).isoformat(timespec="seconds"),
-            "prepared_by": "crm",
-            "approved_by": staff_id,
+            "fa_master": draft_in.fa_master,
+            "prepared_by": draft_in.prepared_by or "crm",
+            "approved_by": approver.firebase_uid or "",
+            "models": [m.model_dump() for m in draft_in.models],
+            "accounts": [a.model_dump() for a in draft_in.accounts],
         }
         try:
             sign(doc)
         except SigningUnavailable:
             raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "The signing key is not available") from None
-        errors, warnings = check_issues(doc, draft.ctx, signed=True)
-        errors = list(dict.fromkeys(draft.own_errors + errors))
-        if errors:
-            raise HTTPException(
-                status.HTTP_422_UNPROCESSABLE_ENTITY,
-                {"errors": [e.as_dict() for e in errors], "warnings": [w.as_dict() for w in warnings]},
-            )
+
         try:
-            row = self.repo.insert_snapshot(draft.trade_date, doc["sequence"], doc["report_id"], json.dumps(doc))
+            row = self.repo.insert_snapshot(td, next_sequence, report_id, json.dumps(doc))
             self.db.commit()
         except IntegrityError:
             self.db.rollback()
-            raise HTTPException(status.HTTP_409_CONFLICT, "Another report was approved at the same time; reload and try again") from None
+            raise HTTPException(
+                status.HTTP_409_CONFLICT, "A snapshot with this report_id already exists"
+            ) from None
         return row
 
-    # --- draft & history wire views ------------------------------------------
-
-    def get_draft_out(self, trade_date: date | None = None) -> DraftOut:
-        d = self.build_draft(trade_date)
-        found = self.repo.snapshot_for_trade_date(d.trade_date) if d.trade_date else None
-        return DraftOut(
-            tradeDate=d.trade_date.isoformat() if d.trade_date else None,
-            sourceDay=d.source_day.isoformat() if d.source_day else None,
-            nonTradingDay=d.non_trading_day.isoformat() if d.non_trading_day else None,
-            activityMissing=d.activity_missing,
-            deadlineHkt=SNAPSHOT_DEADLINE_HKT.strftime("%H:%M"),
-            content=d.content,
-            draftDigest=d.digest,
-            errors=[e.as_dict() for e in d.errors],
-            warnings=[w.as_dict() for w in d.warnings],
-            activityDays=self._activity_days(),
-            usHolidays=_US_HOLIDAY_STRS,
-            latestSnapshot=self._snapshot_view(*found) if found else None,
-        )
-
     def get_history(self, source_day: date) -> HistoryOut:
-        days = self._activity_days()
         if not _is_trading_day(source_day):
-            return HistoryOut(sourceDay=source_day.isoformat(), tradeDate=None, activityDays=days, snapshot=None)
+            return HistoryOut(sourceDay=source_day.isoformat(), tradeDate=None, snapshots=[])
         trade_date = next_trading_day(source_day)
-        found = self.repo.snapshot_for_trade_date(trade_date)
+        snaps = [self._snapshot_view(s, pc) for s, pc in self.repo.snapshots_for_trade_date(trade_date)]
         return HistoryOut(
             sourceDay=source_day.isoformat(),
             tradeDate=trade_date.isoformat(),
-            activityDays=days,
-            snapshot=self._snapshot_view(*found) if found else None,
+            snapshots=snaps,
         )
 
     @staticmethod
@@ -326,17 +321,18 @@ class AllocationReportService:
     def _snapshot_view(cls, snap, pc) -> SnapshotViewOut:
         doc = json.loads(snap.document)
         return SnapshotViewOut(
+            schema_version=doc.get("schema_version", "1.0"),
+            report_type=doc.get("report_type", "allocation_report"),
+            report_id=snap.report_id,
             sequence=snap.sequence,
-            reportId=snap.report_id,
-            tradeDate=snap.trade_date.isoformat(),
-            sourceDay=previous_trading_day(snap.trade_date).isoformat(),
-            createdAt=snap.created_at,
-            approvedBy=doc["approved_by"],
-            content={
-                "fa_master": doc["fa_master"],
-                "models": doc["models"],
-                "accounts": doc["accounts"],
-            },
+            trade_date=snap.trade_date.isoformat(),
+            as_of=doc.get("as_of"),
+            fa_master=doc["fa_master"],
+            prepared_by=doc.get("prepared_by", "crm"),
+            approved_by=doc.get("approved_by"),
+            models=doc.get("models", []),
+            accounts=doc.get("accounts", []),
+            integrity=doc.get("integrity"),
             pc=None
             if pc is None
             else PcStatusOut(

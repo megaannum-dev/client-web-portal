@@ -46,5 +46,5 @@ def approve(
     service: Annotated[AllocationReportService, Depends(_get_service)],
     user: Annotated[User, Depends(require_action(Action.ALLOCATION_REPORT_APPROVE))],
 ) -> object:
-    row = service.approve(body.tradeDate, body.draftDigest, user)
+    row = service.approve(body.draft, user)
     return ApproveOut(sequence=row.sequence, reportId=row.report_id, tradeDate=row.trade_date.isoformat())
