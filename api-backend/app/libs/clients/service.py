@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings
 from app.core.security import set_portal_claims
 from app.libs import client_ib_accounts
-from app.libs.allocation_report.client_money import client_accounts, latest_doc, sums
+from app.libs.allocation_report.utils import client_accounts, latest_doc, sums
 from app.libs.clients.repository import ClientRepository, ClientRow
 from app.libs.clients.schemas import (
     ClientIbAccountOut,

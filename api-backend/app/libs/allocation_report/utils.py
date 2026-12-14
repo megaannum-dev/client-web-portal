@@ -1,16 +1,35 @@
-"""A client's real money figures, read from the daily allocation snapshot document."""
+"""Allocation report helpers: interim capital split and client money aggregation from accepted snapshots."""
 
 from __future__ import annotations
 
 import json
 import uuid
 from datetime import date
+from decimal import Decimal
 
 from sqlalchemy.orm import Session
 
 from app.libs.allocation_report.repository import AllocationReportRepository
-from app.models.allocation_report import CrmAllocationSnapshot
 from app.models.pm import ClientIbAccount
+
+
+class CapitalBelowMinimum(ValueError):
+    pass
+
+
+def split_capital(capital: Decimal, accounts: list[str], minimum: Decimal) -> dict[str, Decimal]:
+    """`accounts` is ordered by book (dt, pt, inb). Raises CapitalBelowMinimum if capital < len(accounts) * minimum.
+
+    ponytail: interim rule until the trading team defines how a subscription's capital is spread over its
+    accounts: every account gets the model minimum and the first (book dt, pt, inb) takes the remainder.
+    """
+    floor = len(accounts) * minimum
+    if capital < floor:
+        raise CapitalBelowMinimum("capital is below the model minimum for this many accounts")
+    out = {a: minimum for a in accounts}
+    if accounts:
+        out[accounts[0]] += capital - floor
+    return out
 
 
 def client_accounts(db: Session, user_id: uuid.UUID) -> set[str]:
@@ -21,17 +40,9 @@ def client_accounts(db: Session, user_id: uuid.UUID) -> set[str]:
 
 
 def latest_doc(db: Session, on_or_before: date | None = None) -> dict | None:
-    """Document of the highest-sequence snapshot with trade_date <= on_or_before
-    (the global latest when None)."""
-    if on_or_before is None:
-        row = AllocationReportRepository(db).latest_snapshot()
-    else:
-        row = (
-            db.query(CrmAllocationSnapshot)
-            .filter(CrmAllocationSnapshot.trade_date <= on_or_before)
-            .order_by(CrmAllocationSnapshot.sequence.desc())
-            .first()
-        )
+    """Document of the latest PC-accepted snapshot with trade_date <= on_or_before
+    (the global latest accepted snapshot when None)."""
+    row = AllocationReportRepository(db).latest_accepted_snapshot(on_or_before)
     return json.loads(row.document) if row else None
 
 

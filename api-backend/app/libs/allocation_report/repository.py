@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import date
 
 from sqlalchemy.orm import Session
 
@@ -17,13 +18,25 @@ from app.models.onboarding import (
 from app.models.pm import ClientIbAccount, ClientSubscription, Model, ModelStatus
 from app.models.users import ClientProfile
 
+ACCEPTED_PC_STATUSES = ("accepted", "accepted_with_warnings")
+
 
 class AllocationReportRepository:
     def __init__(self, db: Session) -> None:
         self.db = db
 
-    def latest_snapshot(self) -> CrmAllocationSnapshot | None:
-        return self.db.query(CrmAllocationSnapshot).order_by(CrmAllocationSnapshot.sequence.desc()).first()
+    def latest_accepted_snapshot(self, on_or_before: date | None = None) -> CrmAllocationSnapshot | None:
+        q = (
+            self.db.query(CrmAllocationSnapshot)
+            .join(PcAllocationStatus, PcAllocationStatus.snapshot_id == CrmAllocationSnapshot.id)
+            .filter(PcAllocationStatus.status.in_(ACCEPTED_PC_STATUSES))
+        )
+        if on_or_before is not None:
+            q = q.filter(CrmAllocationSnapshot.trade_date <= on_or_before)
+        return q.order_by(
+            CrmAllocationSnapshot.created_at.desc(),
+            CrmAllocationSnapshot.id.desc(),
+        ).first()
 
     def insert_snapshot(self, trade_date, sequence: int, report_id: str, document: str) -> CrmAllocationSnapshot:
         row = CrmAllocationSnapshot(
@@ -73,13 +86,13 @@ class AllocationReportRepository:
         )
         return {r[0] for r in rows}
 
-    def snapshot_for_trade_date(
-        self, trade_date
-    ) -> tuple[CrmAllocationSnapshot, PcAllocationStatus | None] | None:
+    def snapshots_for_trade_date(
+        self, trade_date: date
+    ) -> list[tuple[CrmAllocationSnapshot, PcAllocationStatus | None]]:
         return (
             self.db.query(CrmAllocationSnapshot, PcAllocationStatus)
             .outerjoin(PcAllocationStatus, PcAllocationStatus.snapshot_id == CrmAllocationSnapshot.id)
             .filter(CrmAllocationSnapshot.trade_date == trade_date)
-            .order_by(CrmAllocationSnapshot.sequence.desc())
-            .first()
+            .order_by(CrmAllocationSnapshot.created_at.desc(), CrmAllocationSnapshot.id.desc())
+            .all()
         )

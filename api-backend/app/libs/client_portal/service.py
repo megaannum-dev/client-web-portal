@@ -32,7 +32,7 @@ from app.libs.client_portal.schemas import (
     TicketKind,
     TicketStatus,
 )
-from app.libs.allocation_report.client_money import client_accounts, latest_doc, sums
+from app.libs.allocation_report.utils import client_accounts, latest_doc, sums
 from app.libs.onboarding.compliance_doc_config import REQUIRED_DOCS, get_doc_spec
 from app.libs.onboarding.repository import OnboardingRepository
 from app.libs.onboarding.schemas import DocumentDTO

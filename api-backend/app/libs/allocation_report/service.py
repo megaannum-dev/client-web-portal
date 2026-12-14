@@ -25,7 +25,7 @@ from app.core.crm_contract import US_HOLIDAYS
 from app.core.flex_activity import archived_activity_days, load_activity
 from app.core.flex_query import FlexUnavailable
 from app.core.signing import SigningUnavailable, body_sha256, sign
-from app.libs.allocation_report.capital import split_capital
+from app.libs.allocation_report.utils import split_capital
 from app.libs.allocation_report.contract import PC_MODELS, Context, Issue, check_issues
 from app.libs.allocation_report.repository import AllocationReportRepository
 from app.libs.allocation_report.schemas import DraftOut, HistoryOut, PcStatusOut, SnapshotViewOut
