@@ -40,7 +40,8 @@ from app.models.onboarding import AllotRdmpKind, AllotRdmpStatus
 from app.models.users import User
 
 _HKT = ZoneInfo("Asia/Hong_Kong")
-SNAPSHOT_DEADLINE_HKT = time(17, 0)
+DRAFT_OPEN_HKT = time(17, 0)
+SNAPSHOT_DEADLINE_HKT = time(18, 0)
 _REDEEMING = (AllotRdmpStatus.AWAITING_PM, AllotRdmpStatus.AWAITING_CO, AllotRdmpStatus.APPROVED)
 _US_HOLIDAY_STRS = sorted(d.isoformat() for d in US_HOLIDAYS)
 
@@ -84,8 +85,10 @@ class AllocationReportService:
     # --- draft & history wire views ------------------------------------------
 
     def get_draft_out(self, trade_date: date | None = None) -> DraftOut:
+        draft_open = DRAFT_OPEN_HKT.strftime("%H:%M")
         deadline = SNAPSHOT_DEADLINE_HKT.strftime("%H:%M")
         activity_days = self._activity_days()
+        snapshot_trade_dates = [d.isoformat() for d in self.repo.snapshot_trade_dates()]
 
         if trade_date is None:
             today = _today_hkt()
@@ -95,7 +98,10 @@ class AllocationReportService:
                     snapshots=[],
                     activityMissing=False,
                     nonTradingDay=today.isoformat(),
+                    draftOpenHkt=draft_open,
                     deadlineHkt=deadline,
+                    snapshotTradeDates=snapshot_trade_dates,
+                    sourceDay=None,
                     activityDays=activity_days,
                     usHolidays=_US_HOLIDAY_STRS,
                 )
@@ -106,13 +112,17 @@ class AllocationReportService:
                 snapshots=[],
                 activityMissing=False,
                 nonTradingDay=trade_date.isoformat(),
+                draftOpenHkt=draft_open,
                 deadlineHkt=deadline,
+                snapshotTradeDates=snapshot_trade_dates,
+                sourceDay=None,
                 activityDays=activity_days,
                 usHolidays=_US_HOLIDAY_STRS,
             )
 
-        snaps = [self._snapshot_view(s, pc) for s, pc in self.repo.snapshots_for_trade_date(trade_date)]
+        snaps = self._snapshot_views_for_trade_date(trade_date)
         source_day = previous_trading_day(trade_date)
+        source_day_str = source_day.isoformat()
         try:
             facts = load_activity(source_day)
         except FlexUnavailable:
@@ -121,7 +131,10 @@ class AllocationReportService:
                 snapshots=snaps,
                 activityMissing=True,
                 nonTradingDay=None,
+                draftOpenHkt=draft_open,
                 deadlineHkt=deadline,
+                snapshotTradeDates=snapshot_trade_dates,
+                sourceDay=source_day_str,
                 activityDays=activity_days,
                 usHolidays=_US_HOLIDAY_STRS,
             )
@@ -145,7 +158,10 @@ class AllocationReportService:
             snapshots=snaps,
             activityMissing=False,
             nonTradingDay=None,
+            draftOpenHkt=draft_open,
             deadlineHkt=deadline,
+            snapshotTradeDates=snapshot_trade_dates,
+            sourceDay=source_day_str,
             activityDays=activity_days,
             usHolidays=_US_HOLIDAY_STRS,
         )
@@ -276,7 +292,7 @@ class AllocationReportService:
             "as_of": datetime.now(_HKT).isoformat(timespec="seconds"),
             "fa_master": draft_in.fa_master,
             "prepared_by": draft_in.prepared_by or "crm",
-            "approved_by": approver.firebase_uid or "",
+            "approved_by": str(approver.id),
             "models": [m.model_dump() for m in draft_in.models],
             "accounts": [a.model_dump() for a in draft_in.accounts],
         }
@@ -299,12 +315,39 @@ class AllocationReportService:
         if not _is_trading_day(source_day):
             return HistoryOut(sourceDay=source_day.isoformat(), tradeDate=None, snapshots=[])
         trade_date = next_trading_day(source_day)
-        snaps = [self._snapshot_view(s, pc) for s, pc in self.repo.snapshots_for_trade_date(trade_date)]
+        snaps = self._snapshot_views_for_trade_date(trade_date)
         return HistoryOut(
             sourceDay=source_day.isoformat(),
             tradeDate=trade_date.isoformat(),
             snapshots=snaps,
         )
+
+    def get_history_by_trade_date(self, trade_date: date) -> HistoryOut:
+        source_day = previous_trading_day(trade_date)
+        if not _is_trading_day(trade_date):
+            return HistoryOut(
+                sourceDay=source_day.isoformat(),
+                tradeDate=trade_date.isoformat(),
+                snapshots=[],
+            )
+        snaps = self._snapshot_views_for_trade_date(trade_date)
+        return HistoryOut(
+            sourceDay=source_day.isoformat(),
+            tradeDate=trade_date.isoformat(),
+            snapshots=snaps,
+        )
+
+    def _snapshot_views_for_trade_date(self, trade_date: date) -> list[SnapshotViewOut]:
+        rows = self.repo.snapshots_for_trade_date(trade_date)
+        if not rows:
+            return []
+        raw_ids: set[str] = set()
+        for snap, _pc in rows:
+            approved_by = json.loads(snap.document).get("approved_by")
+            if isinstance(approved_by, str) and approved_by:
+                raw_ids.add(approved_by)
+        approver_map = self.repo.approver_names(raw_ids)
+        return [self._snapshot_view(s, pc, approver_map) for s, pc in rows]
 
     @staticmethod
     def _activity_days() -> list[str]:
@@ -318,8 +361,16 @@ class AllocationReportService:
         return [x if isinstance(x, str) else json.dumps(x) for x in parsed]
 
     @classmethod
-    def _snapshot_view(cls, snap, pc) -> SnapshotViewOut:
+    def _snapshot_view(
+        cls, snap, pc, approver_map: dict[str, str] | None = None
+    ) -> SnapshotViewOut:
         doc = json.loads(snap.document)
+        raw_approved_by = doc.get("approved_by")
+        approved_by_name = (
+            (approver_map or {}).get(raw_approved_by)
+            if isinstance(raw_approved_by, str) and raw_approved_by
+            else None
+        )
         return SnapshotViewOut(
             schema_version=doc.get("schema_version", "1.0"),
             report_type=doc.get("report_type", "allocation_report"),
@@ -329,7 +380,8 @@ class AllocationReportService:
             as_of=doc.get("as_of"),
             fa_master=doc["fa_master"],
             prepared_by=doc.get("prepared_by", "crm"),
-            approved_by=doc.get("approved_by"),
+            approved_by=raw_approved_by,
+            approved_by_name=approved_by_name,
             models=doc.get("models", []),
             accounts=doc.get("accounts", []),
             integrity=doc.get("integrity"),

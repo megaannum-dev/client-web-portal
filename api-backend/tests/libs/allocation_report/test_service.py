@@ -31,7 +31,7 @@ from app.models.onboarding import (
     OnboardingStatus,
 )
 from app.models.pm import ClientIbAccount, ClientSubscription, Model, ModelStatus
-from app.models.users import ClientProfile, Portal, User
+from app.models.users import AdminProfile, AdminRole, ClientProfile, Portal, User
 
 TRADE = date(2027, 12, 7)  # Tuesday
 SOURCE = date(2027, 12, 6)  # Monday
@@ -129,9 +129,11 @@ def world(session):
     return model, u1, u2
 
 
-def _approver(session, uid: str = "alice.pm") -> User:
+def _approver(session, uid: str = "alice.pm", *, name: str | None = "Alice PM") -> User:
     user = User(id=uuid.uuid4(), firebase_uid=uid, email=f"{uid}@example.com", portal=Portal.ADMIN)
     session.add(user)
+    session.flush()
+    session.add(AdminProfile(user_id=user.id, role=AdminRole.PM, name=name))
     session.commit()
     return user
 
@@ -166,7 +168,10 @@ def test_get_draft_out_trading_day_omits_sign_time_and_null_optional_fields(sess
     out = AllocationReportService(session).get_draft_out()
     assert out.activityMissing is False
     assert out.nonTradingDay is None
-    assert out.deadlineHkt == "17:00"
+    assert out.draftOpenHkt == "17:00"
+    assert out.deadlineHkt == "18:00"
+    assert out.snapshotTradeDates == []
+    assert out.sourceDay == "2027-12-06"
     assert out.snapshots == []
     assert out.activityDays == ["2027-12-06", "2027-12-03"]
     assert "2026-12-25" in out.usHolidays and "2027-12-24" in out.usHolidays
@@ -178,15 +183,18 @@ def test_get_draft_out_trading_day_omits_sign_time_and_null_optional_fields(sess
         "snapshots",
         "activityMissing",
         "nonTradingDay",
+        "draftOpenHkt",
         "deadlineHkt",
+        "snapshotTradeDates",
+        "sourceDay",
         "activityDays",
         "usHolidays",
     }
-    for forbidden in ("digest", "draftDigest", "prior", "errors", "warnings", "source_day", "sourceDay", "latestSnapshot"):
+    for forbidden in ("digest", "draftDigest", "prior", "errors", "warnings", "source_day", "latestSnapshot"):
         assert forbidden not in out_dict
 
     draft_dict = out.draft.model_dump()
-    for omitted in ("report_id", "as_of", "approved_by", "integrity", "pc", "digest", "draftDigest", "prior", "errors", "warnings", "source_day"):
+    for omitted in ("report_id", "as_of", "approved_by", "approved_by_name", "integrity", "pc", "digest", "draftDigest", "prior", "errors", "warnings", "source_day"):
         assert omitted not in draft_dict
 
     assert draft_dict["schema_version"] == "1.0"
@@ -244,7 +252,12 @@ def test_activity_missing_returns_none_draft_but_keeps_existing_snapshots(sessio
     assert missing_out.activityMissing is True
     assert missing_out.draft is None
     assert missing_out.nonTradingDay is None
+    assert missing_out.draftOpenHkt == "17:00"
+    assert missing_out.deadlineHkt == "18:00"
+    assert missing_out.sourceDay == SOURCE.isoformat()
+    assert missing_out.snapshotTradeDates == [TRADE.isoformat()]
     assert [s.report_id for s in missing_out.snapshots] == [row.report_id]
+    assert missing_out.snapshots[0].approved_by_name == "Alice PM"
     snap_dump = missing_out.snapshots[0].model_dump()
     assert "pc" in snap_dump and snap_dump["pc"] is None
 
@@ -273,6 +286,7 @@ def test_non_trading_day_returns_no_draft_and_blocks_approve(session, world, act
     assert explicit_out.snapshots == []
     assert explicit_out.activityMissing is False
     assert explicit_out.nonTradingDay == non_trading.isoformat()
+    assert explicit_out.sourceDay is None
 
     # Default (trade_date=None) when HKT today is weekend/holiday: never advances to future date
     monkeypatch.setattr(svc, "_today_hkt", lambda: non_trading)
@@ -281,6 +295,7 @@ def test_non_trading_day_returns_no_draft_and_blocks_approve(session, world, act
     assert today_out.snapshots == []
     assert today_out.activityMissing is False
     assert today_out.nonTradingDay == non_trading.isoformat()
+    assert today_out.sourceDay is None
 
     approver = _approver(session)
     with pytest.raises(HTTPException) as exc:
@@ -369,7 +384,7 @@ def test_capital_split_uses_model_size_skips_none_or_below_min_and_keeps_empty_c
 def test_approve_signs_cached_draft_directly_without_flex_or_schema_gates(session, activity):
     # Prove approve() never touches load_activity() or rebuilds from DB subscriptions
     activity.clear()
-    approver = _approver(session, uid="x")  # 1-char uid violates schema ^[A-Za-z0-9._-]{2,40}$
+    approver = _approver(session, uid="x")
 
     invalid_draft = schemas.SnapshotViewOut(
         sequence=99,  # ignored; recomputed from latest_accepted_snapshot
@@ -417,8 +432,10 @@ def test_approve_signs_cached_draft_directly_without_flex_or_schema_gates(sessio
         "integrity",
     ]
     assert "pc" not in doc
+    assert "approved_by_name" not in doc
     assert doc["sequence"] == 1
-    assert doc["approved_by"] == "x"
+    assert doc["approved_by"] == str(approver.id)
+    assert doc["approved_by"] != approver.firebase_uid
     assert doc["as_of"].endswith("+08:00")
     assert doc["models"] == []
     assert doc["accounts"] == [
@@ -655,3 +672,122 @@ def test_approve_duplicate_report_id_raises_409(session):
         service.approve(draft_in, approver)
     assert exc.value.status_code == 409
     assert session.query(CrmAllocationSnapshot).count() == 1
+
+
+# ---------------------------------------------------------------------------
+# 8. Approver UUID/name resolution, snapshotTradeDates, and trade_date history
+# ---------------------------------------------------------------------------
+
+
+def test_draft_snapshot_trade_dates_ordered_desc_and_approver_name_resolved(
+    session, world, activity, monkeypatch
+):
+    earlier = date(2027, 12, 3)  # Friday
+    prev_thu = date(2027, 12, 2)
+    activity[prev_thu] = _facts(prev_thu, "U1000001", "U1000002", "U1000003")
+    activity[SOURCE] = _facts(SOURCE, "U1000001", "U1000002", "U1000003")
+
+    approver = _approver(session, uid="pm-uuid-test", name="Jane PM")
+    service = AllocationReportService(session)
+
+    monkeypatch.setattr(svc, "_today_hkt", lambda: earlier)
+    d_earlier = service.get_draft_out().draft
+    assert d_earlier is not None
+    service.approve(d_earlier, approver)
+
+    monkeypatch.setattr(svc, "_today_hkt", lambda: TRADE)
+    d_today = service.get_draft_out().draft
+    assert d_today is not None
+    row_today = service.approve(d_today, approver)
+    # Two snapshots on TRADE to ensure distinct() deduplicates trade_date
+    d_today_2 = service.get_draft_out().draft
+    assert d_today_2 is not None
+    service.approve(d_today_2, approver)
+
+    out = service.get_draft_out()
+    assert out.snapshotTradeDates == ["2027-12-07", "2027-12-03"]
+    assert out.sourceDay == "2027-12-06"
+    assert out.draftOpenHkt == "17:00"
+    assert out.deadlineHkt == "18:00"
+    assert len(out.snapshots) == 2
+    for snap in out.snapshots:
+        assert snap.approved_by == str(approver.id)
+        assert snap.approved_by_name == "Jane PM"
+    assert json.loads(row_today.document)["approved_by"] == str(approver.id)
+
+
+def test_history_by_trade_date_resolves_uuid_legacy_uid_email_fallback_and_missing(session):
+    uuid_approver = _approver(session, uid="fb-new-pm", name="Alice PM")
+    legacy_approver = _approver(session, uid="legacy.firebase.uid", name="Bob Legacy")
+    email_only_approver = _approver(session, uid="no-name-uid", name=None)
+    # Ensure email_only_approver email is distinctive
+    email_only_approver.email = "fallback@example.com"
+    session.commit()
+
+    def _insert(seq: int, approved_by: str, created_hour: int) -> CrmAllocationSnapshot:
+        doc = {
+            "schema_version": "1.0",
+            "report_type": "allocation_report",
+            "report_id": str(uuid.uuid4()),
+            "sequence": seq,
+            "trade_date": TRADE.isoformat(),
+            "as_of": f"2027-12-07T0{created_hour}:00:00+08:00",
+            "fa_master": FA,
+            "prepared_by": "crm",
+            "approved_by": approved_by,
+            "models": [],
+            "accounts": [],
+        }
+        row = CrmAllocationSnapshot(
+            trade_date=TRADE,
+            sequence=seq,
+            report_id=doc["report_id"],
+            document=json.dumps(doc),
+            created_at=datetime(2027, 12, 7, created_hour, 0, 0),
+        )
+        session.add(row)
+        return row
+
+    s_uuid = _insert(1, str(uuid_approver.id), 1)
+    s_legacy = _insert(2, "legacy.firebase.uid", 2)
+    s_email = _insert(3, str(email_only_approver.id), 3)
+    s_unknown = _insert(4, "unknown-uid", 4)
+    session.commit()
+
+    service = AllocationReportService(session)
+    assert service.repo.approver_names(set()) == {}
+    assert service.repo.approver_names({""}) == {}
+
+    hist = service.get_history_by_trade_date(TRADE)
+    assert hist.sourceDay == SOURCE.isoformat()
+    assert hist.tradeDate == TRADE.isoformat()
+    by_id = {s.report_id: s for s in hist.snapshots}
+    assert by_id[s_uuid.report_id].approved_by_name == "Alice PM"
+    assert by_id[s_legacy.report_id].approved_by_name == "Bob Legacy"
+    assert by_id[s_email.report_id].approved_by_name == "fallback@example.com"
+    assert by_id[s_unknown.report_id].approved_by_name is None
+    assert "approved_by_name" not in by_id[s_unknown.report_id].model_dump()
+
+    # Backwards-compatible get_history(source_day) also resolves approved_by_name
+    hist_compat = service.get_history(SOURCE)
+    compat_by_id = {s.report_id: s for s in hist_compat.snapshots}
+    assert compat_by_id[s_uuid.report_id].approved_by_name == "Alice PM"
+    assert compat_by_id[s_legacy.report_id].approved_by_name == "Bob Legacy"
+
+
+def test_get_history_by_trade_date_non_trading_day_and_empty(session):
+    service = AllocationReportService(session)
+    holiday = date(2026, 12, 25)  # Friday Christmas
+    holiday_hist = service.get_history_by_trade_date(holiday)
+    assert (holiday_hist.sourceDay, holiday_hist.tradeDate, holiday_hist.snapshots) == (
+        "2026-12-24",
+        "2026-12-25",
+        [],
+    )
+
+    empty_hist = service.get_history_by_trade_date(TRADE)
+    assert (empty_hist.sourceDay, empty_hist.tradeDate, empty_hist.snapshots) == (
+        SOURCE.isoformat(),
+        TRADE.isoformat(),
+        [],
+    )

@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import date as Date
 from typing import Annotated
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
@@ -33,10 +33,15 @@ def get_draft(
 
 @router.get("/history", response_model=HistoryOut)
 def get_history(
-    source_day: Date,  # IB activity statement date (YYYY-MM-DD); missing/malformed -> 422
     service: Annotated[AllocationReportService, Depends(_get_service)],
     _: Annotated[User, Depends(require_action(Action.ALLOCATION_REPORT_VIEW))],
+    trade_date: Date | None = None,
+    source_day: Date | None = None,
 ) -> object:
+    if trade_date is None and source_day is None:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "trade_date or source_day is required")
+    if trade_date is not None:
+        return service.get_history_by_trade_date(trade_date)
     return service.get_history(source_day)
 
 

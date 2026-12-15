@@ -54,12 +54,12 @@ def _live_draft_payload() -> dict:
     }
 
 
-def _stored_snapshot_payload(*, pc: dict | None) -> dict:
-    return {
+def _stored_snapshot_payload(*, pc: dict | None, approved_by_name: str | None = "Alice PM") -> dict:
+    payload = {
         **_live_draft_payload(),
         "report_id": "00000000-0000-0000-0000-000000000001",
         "as_of": "2027-12-07T09:00:00+08:00",
-        "approved_by": "alice.pm",
+        "approved_by": "00000000-0000-0000-0000-0000000000aa",
         "integrity": {
             "body_sha256": "a" * 64,
             "key_id": "test-key",
@@ -67,6 +67,9 @@ def _stored_snapshot_payload(*, pc: dict | None) -> dict:
         },
         "pc": pc,
     }
+    if approved_by_name is not None:
+        payload["approved_by_name"] = approved_by_name
+    return payload
 
 
 @pytest.fixture
@@ -77,11 +80,14 @@ def stub_service():
         snapshots=[schemas.SnapshotViewOut.model_validate(_stored_snapshot_payload(pc=None))],
         activityMissing=False,
         nonTradingDay=None,
-        deadlineHkt="17:00",
+        draftOpenHkt="17:00",
+        deadlineHkt="18:00",
+        snapshotTradeDates=["2027-12-07"],
+        sourceDay="2027-12-06",
         activityDays=["2027-12-06"],
         usHolidays=["2026-12-25", "2027-12-24"],
     )
-    service.get_history.side_effect = lambda _sd: schemas.HistoryOut(
+    history_out = schemas.HistoryOut(
         sourceDay="2027-12-06",
         tradeDate="2027-12-07",
         snapshots=[
@@ -97,6 +103,8 @@ def stub_service():
             )
         ],
     )
+    service.get_history.side_effect = lambda _sd: history_out
+    service.get_history_by_trade_date.side_effect = lambda _td: history_out
     service.approve.return_value = SimpleNamespace(
         sequence=1,
         report_id="00000000-0000-0000-0000-000000000099",
@@ -156,15 +164,22 @@ def test_draft_route_returns_unified_draft_and_snapshots_list(client, stub_servi
         "snapshots",
         "activityMissing",
         "nonTradingDay",
+        "draftOpenHkt",
         "deadlineHkt",
+        "snapshotTradeDates",
+        "sourceDay",
         "activityDays",
         "usHolidays",
     }
+    assert body["draftOpenHkt"] == "17:00"
+    assert body["deadlineHkt"] == "18:00"
+    assert body["snapshotTradeDates"] == ["2027-12-07"]
+    assert body["sourceDay"] == "2027-12-06"
     assert body["activityDays"] == ["2027-12-06"]
     assert "2026-12-25" in body["usHolidays"]
 
     # Unsigned live draft omits sign-time fields, pc, and null note/cash_date
-    for omitted in ("report_id", "as_of", "approved_by", "integrity", "pc"):
+    for omitted in ("report_id", "as_of", "approved_by", "approved_by_name", "integrity", "pc"):
         assert omitted not in body["draft"]
     assert "note" not in body["draft"]["accounts"][0]
     assert "cash_date" not in body["draft"]["accounts"][0]
@@ -173,6 +188,7 @@ def test_draft_route_returns_unified_draft_and_snapshots_list(client, stub_servi
     assert len(body["snapshots"]) == 1
     snap = body["snapshots"][0]
     assert snap["report_id"] == "00000000-0000-0000-0000-000000000001"
+    assert snap["approved_by_name"] == "Alice PM"
     assert "pc" in snap and snap["pc"] is None
     stub_service.get_draft_out.assert_called_once_with(None)
 
@@ -182,6 +198,22 @@ def test_draft_route_malformed_trade_date_is_422(client, stub_service):
     resp = http.get("/api/pm/allocation-report/draft?trade_date=not-a-date")
     assert resp.status_code == 422
     stub_service.get_draft_out.assert_not_called()
+
+
+def test_history_route_by_trade_date(client, stub_service):
+    http, _Session, _user = client
+    resp = http.get("/api/pm/allocation-report/history?trade_date=2027-12-07")
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+
+    assert set(body.keys()) == {"sourceDay", "tradeDate", "snapshots"}
+    assert body["sourceDay"] == "2027-12-06"
+    assert body["tradeDate"] == "2027-12-07"
+    assert len(body["snapshots"]) == 1
+    assert body["snapshots"][0]["approved_by_name"] == "Alice PM"
+    assert body["snapshots"][0]["pc"]["warnings"] == ["file.sequence: jumped from 141 to 143"]
+    stub_service.get_history_by_trade_date.assert_called_once_with(date(2027, 12, 7))
+    stub_service.get_history.assert_not_called()
 
 
 def test_history_route_returns_snapshots_list_without_activity_days_or_singular_snapshot(client, stub_service):
@@ -198,14 +230,16 @@ def test_history_route_returns_snapshots_list_without_activity_days_or_singular_
     assert len(body["snapshots"]) == 1
     assert body["snapshots"][0]["pc"]["warnings"] == ["file.sequence: jumped from 141 to 143"]
     stub_service.get_history.assert_called_once_with(date(2027, 12, 6))
+    stub_service.get_history_by_trade_date.assert_not_called()
 
 
-@pytest.mark.parametrize("query", ["", "?source_day=not-a-date"])
-def test_history_route_missing_or_malformed_source_day_is_422(client, stub_service, query):
+@pytest.mark.parametrize("query", ["", "?source_day=not-a-date", "?trade_date=not-a-date"])
+def test_history_route_missing_or_malformed_query_is_422(client, stub_service, query):
     http, _Session, _user = client
     resp = http.get(f"/api/pm/allocation-report/history{query}")
     assert resp.status_code == 422
     stub_service.get_history.assert_not_called()
+    stub_service.get_history_by_trade_date.assert_not_called()
 
 
 def test_approve_route_accepts_draft_without_digest_even_when_schema_invalid(client, stub_service):
