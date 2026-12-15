@@ -185,11 +185,13 @@ def test_get_draft_out_trading_day_omits_sign_time_and_null_optional_fields(sess
         "nonTradingDay",
         "draftOpenHkt",
         "deadlineHkt",
+        "isOpenWindow",
         "snapshotTradeDates",
         "sourceDay",
         "activityDays",
         "usHolidays",
     }
+    assert out.isOpenWindow is True
     for forbidden in ("digest", "draftDigest", "prior", "errors", "warnings", "source_day", "latestSnapshot"):
         assert forbidden not in out_dict
 
@@ -791,3 +793,113 @@ def test_get_history_by_trade_date_non_trading_day_and_empty(session):
         TRADE.isoformat(),
         [],
     )
+
+
+# ---------------------------------------------------------------------------
+# 9. Open window and manual-edit approval
+# ---------------------------------------------------------------------------
+
+
+def test_is_in_open_window_boundaries():
+    tue = date(2027, 12, 7)  # next trading day is Wed 2027-12-08
+
+    # Before 17:00 HKT -> False
+    before_open = datetime(2027, 12, 7, 16, 59, tzinfo=svc._HKT).astimezone(svc._UTC)
+    assert svc.is_in_open_window(tue, before_open) is False
+
+    # 17:30 HKT -> True
+    after_open = datetime(2027, 12, 7, 17, 30, tzinfo=svc._HKT).astimezone(svc._UTC)
+    assert svc.is_in_open_window(tue, after_open) is True
+
+    # Next calendar day 01:00 HKT (12:00 PM EST on 2027-12-07) -> True
+    past_midnight_hkt = datetime(2027, 12, 8, 1, 0, tzinfo=svc._HKT).astimezone(svc._UTC)
+    assert svc.is_in_open_window(tue, past_midnight_hkt) is True
+
+    # Next trading day 00:00 ET -> False
+    close_et = datetime(2027, 12, 8, 0, 0, tzinfo=svc._ET).astimezone(svc._UTC)
+    assert svc.is_in_open_window(tue, close_et) is False
+
+    # Non-trading days are never in an open window
+    assert svc.is_in_open_window(date(2027, 12, 5), after_open) is False
+    assert svc.is_in_open_window(date(2027, 12, 24), after_open) is False
+
+
+def test_get_draft_out_past_midnight_hkt_open_window_resolution(session, world, activity, monkeypatch):
+    activity[SOURCE] = _facts(SOURCE, "U1000001", "U1000002", "U1000003")
+    activity[TRADE] = _facts(TRADE, "U1000001", "U1000002", "U1000003")
+
+    # At 2027-12-08 01:00 HKT (2027-12-07 12:00 EST), 2027-12-07 is still in its open window
+    past_midnight_utc = datetime(2027, 12, 8, 1, 0, tzinfo=svc._HKT).astimezone(svc._UTC)
+    monkeypatch.setattr(svc, "_now_utc", lambda: past_midnight_utc)
+    monkeypatch.setattr(svc, "_today_hkt", lambda: date(2027, 12, 8))
+
+    out = AllocationReportService(session).get_draft_out(None)
+    assert out.draft is not None
+    assert out.draft.trade_date == "2027-12-07"
+    assert out.sourceDay == "2027-12-06"
+    assert out.isOpenWindow is True
+
+    # At 2027-12-08 14:00 HKT (2027-12-08 01:00 EST), 2027-12-07 window closed and 2027-12-08 hasn't opened yet
+    closed_utc = datetime(2027, 12, 8, 14, 0, tzinfo=svc._HKT).astimezone(svc._UTC)
+    monkeypatch.setattr(svc, "_now_utc", lambda: closed_utc)
+
+    closed_out = AllocationReportService(session).get_draft_out(None)
+    assert closed_out.draft is not None
+    assert closed_out.draft.trade_date == "2027-12-08"
+    assert closed_out.sourceDay == "2027-12-07"
+    assert closed_out.isOpenWindow is False
+
+
+def test_approve_during_open_window_with_manual_edits_and_zero_account_model(
+    session, activity, monkeypatch
+):
+    activity.clear()
+    approver = _approver(session, uid="manual.pm")
+    past_midnight_utc = datetime(2027, 12, 8, 1, 0, tzinfo=svc._HKT).astimezone(svc._UTC)
+    monkeypatch.setattr(svc, "_now_utc", lambda: past_midnight_utc)
+    monkeypatch.setattr(svc, "_today_hkt", lambda: date(2027, 12, 8))
+
+    edited_draft = schemas.SnapshotViewOut(
+        sequence=1,
+        trade_date="2027-12-07",
+        fa_master=FA,
+        models=[
+            schemas.AllocationModelOut(model_code="DIV", capital_total_usd=750_000.0, account_count=1),
+            schemas.AllocationModelOut(model_code="EMPTY", capital_total_usd=0.0, account_count=0),
+        ],
+        accounts=[
+            schemas.AllocationAccountOut(
+                ib_account="U1000001",
+                client_ref="C-1ABCDEF",
+                model_code="DIV",
+                capital_usd=750_000.0,
+                account_value_usd=1_000_000.5,
+                status="active",
+                effective_from="2027-12-07",
+                permissions=["stocks"],
+                mandate_ok=True,
+                change="none",
+                note="PM manual adjustment",
+            )
+        ],
+    )
+
+    service = AllocationReportService(session)
+    row = service.approve(edited_draft, approver)
+    assert row.trade_date == date(2027, 12, 7)
+
+    doc = json.loads(row.document)
+    assert doc["models"] == [
+        {"model_code": "DIV", "capital_total_usd": 750_000.0, "account_count": 1},
+        {"model_code": "EMPTY", "capital_total_usd": 0.0, "account_count": 0},
+    ]
+    assert len(doc["accounts"]) == 1
+    assert doc["accounts"][0]["capital_usd"] == 750_000.0
+    assert doc["accounts"][0]["note"] == "PM manual adjustment"
+
+    # Once next trading day begins in ET (00:00 ET), approving 2027-12-07 is rejected with 409
+    closed_utc = datetime(2027, 12, 8, 0, 0, tzinfo=svc._ET).astimezone(svc._UTC)
+    monkeypatch.setattr(svc, "_now_utc", lambda: closed_utc)
+    with pytest.raises(HTTPException) as exc:
+        service.approve(edited_draft, approver)
+    assert exc.value.status_code == 409

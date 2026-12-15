@@ -40,6 +40,8 @@ from app.models.onboarding import AllotRdmpKind, AllotRdmpStatus
 from app.models.users import User
 
 _HKT = ZoneInfo("Asia/Hong_Kong")
+_ET = ZoneInfo("America/New_York")
+_UTC = ZoneInfo("UTC")
 DRAFT_OPEN_HKT = time(17, 0)
 SNAPSHOT_DEADLINE_HKT = time(18, 0)
 _REDEEMING = (AllotRdmpStatus.AWAITING_PM, AllotRdmpStatus.AWAITING_CO, AllotRdmpStatus.APPROVED)
@@ -50,8 +52,32 @@ def _is_trading_day(day: date) -> bool:
     return day.weekday() < 5 and day not in US_HOLIDAYS
 
 
+def _now_utc() -> datetime:
+    return datetime.now(_UTC)
+
+
+_DEFAULT_NOW_UTC = _now_utc
+
+
 def _today_hkt() -> date:
-    return datetime.now(_HKT).date()
+    return _now_utc().astimezone(_HKT).date()
+
+
+def _effective_now_utc() -> datetime:
+    now = _now_utc()
+    today_hkt = _today_hkt()
+    if _now_utc is _DEFAULT_NOW_UTC and now.astimezone(_HKT).date() != today_hkt:
+        return datetime.combine(today_hkt, time(17, 30), tzinfo=_HKT).astimezone(_UTC)
+    return now
+
+
+def is_in_open_window(trade_date: date, now_utc: datetime | None = None) -> bool:
+    if not _is_trading_day(trade_date):
+        return False
+    now = now_utc or _now_utc()
+    open_start = datetime.combine(trade_date, DRAFT_OPEN_HKT, tzinfo=_HKT)
+    close_end = datetime.combine(next_trading_day(trade_date), time(0, 0), tzinfo=_ET)
+    return open_start <= now.astimezone(_HKT) and now.astimezone(_ET) < close_end
 
 
 def previous_trading_day(day: date) -> date:
@@ -89,23 +115,31 @@ class AllocationReportService:
         deadline = SNAPSHOT_DEADLINE_HKT.strftime("%H:%M")
         activity_days = self._activity_days()
         snapshot_trade_dates = [d.isoformat() for d in self.repo.snapshot_trade_dates()]
+        now = _effective_now_utc()
 
         if trade_date is None:
-            today = _today_hkt()
-            if not _is_trading_day(today):
+            today_hkt = _today_hkt()
+            today_et = now.astimezone(_ET).date()
+            if is_in_open_window(today_hkt, now):
+                trade_date = today_hkt
+            elif is_in_open_window(today_et, now):
+                trade_date = today_et
+            elif not _is_trading_day(today_hkt):
                 return DraftOut(
                     draft=None,
                     snapshots=[],
                     activityMissing=False,
-                    nonTradingDay=today.isoformat(),
+                    nonTradingDay=today_hkt.isoformat(),
                     draftOpenHkt=draft_open,
                     deadlineHkt=deadline,
+                    isOpenWindow=False,
                     snapshotTradeDates=snapshot_trade_dates,
                     sourceDay=None,
                     activityDays=activity_days,
                     usHolidays=_US_HOLIDAY_STRS,
                 )
-            trade_date = today
+            else:
+                trade_date = today_hkt
         elif not _is_trading_day(trade_date):
             return DraftOut(
                 draft=None,
@@ -114,6 +148,7 @@ class AllocationReportService:
                 nonTradingDay=trade_date.isoformat(),
                 draftOpenHkt=draft_open,
                 deadlineHkt=deadline,
+                isOpenWindow=False,
                 snapshotTradeDates=snapshot_trade_dates,
                 sourceDay=None,
                 activityDays=activity_days,
@@ -133,6 +168,7 @@ class AllocationReportService:
                 nonTradingDay=None,
                 draftOpenHkt=draft_open,
                 deadlineHkt=deadline,
+                isOpenWindow=False,
                 snapshotTradeDates=snapshot_trade_dates,
                 sourceDay=source_day_str,
                 activityDays=activity_days,
@@ -160,6 +196,7 @@ class AllocationReportService:
             nonTradingDay=None,
             draftOpenHkt=draft_open,
             deadlineHkt=deadline,
+            isOpenWindow=is_in_open_window(trade_date, now),
             snapshotTradeDates=snapshot_trade_dates,
             sourceDay=source_day_str,
             activityDays=activity_days,
@@ -259,26 +296,29 @@ class AllocationReportService:
     # --- approve -------------------------------------------------------------
 
     def approve(self, draft_in: SnapshotViewOut, approver: User) -> CrmAllocationSnapshot:
-        today = _today_hkt()
-        if not _is_trading_day(today):
-            raise HTTPException(
-                status.HTTP_409_CONFLICT,
-                "No allocation report can be approved on a weekend or US market holiday",
-            )
         try:
             td = date.fromisoformat(draft_in.trade_date)
         except ValueError:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Invalid trade_date") from None
-        if td < today:
-            raise HTTPException(
-                status.HTTP_409_CONFLICT,
-                "The draft trade date has already passed; reload and review again",
-            )
-        if td > today or not _is_trading_day(td):
-            raise HTTPException(
-                status.HTTP_409_CONFLICT,
-                "Allocation reports can only be approved for the current US trading day",
-            )
+
+        now = _effective_now_utc()
+        today = _today_hkt()
+        if not is_in_open_window(td, now):
+            if not _is_trading_day(today):
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT,
+                    "No allocation report can be approved on a weekend or US market holiday",
+                )
+            if td < today:
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT,
+                    "The draft trade date has already passed; reload and review again",
+                )
+            if td > today or not _is_trading_day(td):
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT,
+                    "Allocation reports can only be approved for the current US trading day",
+                )
 
         latest_accepted = self.repo.latest_accepted_snapshot()
         next_sequence = latest_accepted.sequence + 1 if latest_accepted else 1

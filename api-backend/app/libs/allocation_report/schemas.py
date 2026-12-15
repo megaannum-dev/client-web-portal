@@ -85,6 +85,7 @@ class DraftOut(BaseModel):
     nonTradingDay: str | None = None
     draftOpenHkt: str = "17:00"
     deadlineHkt: str
+    isOpenWindow: bool = False
     snapshotTradeDates: list[str] = Field(default_factory=list)
     sourceDay: str | None = None
     activityDays: list[str]

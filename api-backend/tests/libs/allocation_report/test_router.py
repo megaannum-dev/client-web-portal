@@ -82,6 +82,7 @@ def stub_service():
         nonTradingDay=None,
         draftOpenHkt="17:00",
         deadlineHkt="18:00",
+        isOpenWindow=True,
         snapshotTradeDates=["2027-12-07"],
         sourceDay="2027-12-06",
         activityDays=["2027-12-06"],
@@ -166,6 +167,7 @@ def test_draft_route_returns_unified_draft_and_snapshots_list(client, stub_servi
         "nonTradingDay",
         "draftOpenHkt",
         "deadlineHkt",
+        "isOpenWindow",
         "snapshotTradeDates",
         "sourceDay",
         "activityDays",
@@ -173,6 +175,7 @@ def test_draft_route_returns_unified_draft_and_snapshots_list(client, stub_servi
     }
     assert body["draftOpenHkt"] == "17:00"
     assert body["deadlineHkt"] == "18:00"
+    assert body["isOpenWindow"] is True
     assert body["snapshotTradeDates"] == ["2027-12-07"]
     assert body["sourceDay"] == "2027-12-06"
     assert body["activityDays"] == ["2027-12-06"]
@@ -284,6 +287,33 @@ def test_approve_route_malformed_body_is_422(client, stub_service, bad_body):
     resp = http.post("/api/pm/allocation-report/approve", json=bad_body)
     assert resp.status_code == 422
     stub_service.approve.assert_not_called()
+
+
+def test_approve_route_passes_manually_edited_models_including_zero_account_model(client, stub_service):
+    http, _Session, stub_user = client
+    payload = {
+        "draft": {
+            **_live_draft_payload(),
+            "models": [
+                {"model_code": "DIV", "capital_total_usd": 750000.0, "account_count": 1},
+                {"model_code": "NEWM", "capital_total_usd": 0.0, "account_count": 0},
+            ],
+            "accounts": [
+                {
+                    **_live_draft_payload()["accounts"][0],
+                    "capital_usd": 750000.0,
+                    "note": "manual edit",
+                }
+            ],
+        }
+    }
+    resp = http.post("/api/pm/allocation-report/approve", json=payload)
+    assert resp.status_code == 200, resp.text
+    called_draft, called_user = stub_service.approve.call_args.args
+    assert [(m.model_code, m.account_count) for m in called_draft.models] == [("DIV", 1), ("NEWM", 0)]
+    assert called_draft.accounts[0].capital_usd == 750000.0
+    assert called_draft.accounts[0].note == "manual edit"
+    assert called_user == stub_user
 
 
 @pytest.mark.parametrize("role", [AdminRole.RM, AdminRole.COMPLIANCE])
