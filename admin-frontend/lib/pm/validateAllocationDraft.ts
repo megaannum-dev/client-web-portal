@@ -1,11 +1,15 @@
 import fs from "node:fs";
 import path from "node:path";
+import type { DraftSchemaWarning } from "./allocationReport";
 import bundledSchema from "./allocation_report_v1.0.schema.json";
 
-export interface DraftSchemaWarning {
-  path: string;
-  message: string;
-}
+export type { DraftSchemaWarning };
+
+const WIRE_ONLY_ROOT_FIELDS = new Set([
+  "pc",
+  "approved_by_name",
+  "schemaWarnings",
+]);
 
 const SIGN_TIME_FIELDS = new Set([
   "report_id",
@@ -169,7 +173,7 @@ function validateNode(
     if (nodeSchema.additionalProperties === false) {
       for (const [key, propVal] of Object.entries(obj)) {
         if (propVal === undefined) continue;
-        if (isRoot && key === "pc") continue;
+        if (isRoot && WIRE_ONLY_ROOT_FIELDS.has(key)) continue;
         if (!Object.prototype.hasOwnProperty.call(propsSchema, key)) {
           warnings.push({
             path: joinProp(currentPath, key),

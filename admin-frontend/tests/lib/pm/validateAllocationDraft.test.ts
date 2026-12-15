@@ -136,8 +136,8 @@ describe("validateAllocationDraft", () => {
     expect(validateAllocationDraft(validSignedDraft)).toEqual([]);
   });
 
-  it("ignores root pc field on SnapshotView objects while flagging genuinely unknown properties", () => {
-    const withPc: Record<string, unknown> = {
+  it("ignores root wire-only fields (pc, approved_by_name, schemaWarnings) on SnapshotView objects while flagging genuinely unknown properties", () => {
+    const withWireFields: Record<string, unknown> = {
       ...makeValidUnsignedDraft(),
       pc: {
         status: "accepted",
@@ -145,8 +145,12 @@ describe("validateAllocationDraft", () => {
         warnings: [],
         checkedAt: "2026-12-14T10:00:00Z",
       },
+      approved_by_name: "Dana Okafor",
+      schemaWarnings: [
+        { path: "accounts[0].cash_date", message: "Example warning" },
+      ],
     };
-    expect(validateAllocationDraft(withPc)).toEqual([]);
+    expect(validateAllocationDraft(withWireFields)).toEqual([]);
 
     const withRootExtra: Record<string, unknown> = {
       ...makeValidUnsignedDraft(),

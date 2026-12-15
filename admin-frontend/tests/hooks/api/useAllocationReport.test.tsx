@@ -49,22 +49,27 @@ const SIGNED_SNAPSHOT: SnapshotView = {
   ...UNSIGNED_DRAFT_SNAPSHOT,
   report_id: "00000000-0000-0000-0000-000000000007",
   as_of: "2026-12-11T09:15:00+08:00",
-  approved_by: "alice.pm",
+  approved_by: "11111111-1111-1111-1111-111111111111",
+  approved_by_name: "Alice PM",
   integrity: {
     body_sha256: "a".repeat(64),
     key_id: "crm-prod-1",
     signature: "sig-base64",
   },
   pc: null,
+  schemaWarnings: [],
 };
 
 const SAMPLE_DRAFT: ReportDraft = {
-  draft: UNSIGNED_DRAFT_SNAPSHOT,
+  draft: { ...UNSIGNED_DRAFT_SNAPSHOT, schemaWarnings: [] },
   snapshots: [],
   activityMissing: false,
   nonTradingDay: null,
-  deadlineHkt: "17:00",
+  draftOpenHkt: "17:00",
+  deadlineHkt: "18:00",
+  sourceDay: "2026-12-10",
   activityDays: ["2026-12-10", "2026-12-09"],
+  snapshotTradeDates: ["2026-12-10"],
   usHolidays: ["2026-12-25"],
 };
 
@@ -111,7 +116,7 @@ describe("useAllocationReport", () => {
     expect(getDraft).not.toHaveBeenCalled();
     expect(getHistory).not.toHaveBeenCalled();
     expect(result.current.draft).toEqual(SAMPLE_DRAFT);
-    expect(result.current.cachedDraft).toEqual(UNSIGNED_DRAFT_SNAPSHOT);
+    expect(result.current.cachedDraft).toEqual(SAMPLE_DRAFT.draft);
     expect(result.current.cachedDraft).not.toBe(mutableDraftInput.draft);
   });
 
@@ -121,12 +126,15 @@ describe("useAllocationReport", () => {
     await waitFor(() => expect(result.current.loading).toBe(false));
     expect(getDraft).toHaveBeenCalledTimes(1);
     expect(getHistory).not.toHaveBeenCalled();
+    expect(result.current.draft?.snapshotTradeDates).toEqual(["2026-12-10"]);
+    expect(result.current.draft?.sourceDay).toBe("2026-12-10");
+    expect(result.current.draft?.draftOpenHkt).toBe("17:00");
     expect(result.current.draft?.activityDays).toEqual([
       "2026-12-10",
       "2026-12-09",
     ]);
     expect(result.current.draft?.usHolidays).toEqual(["2026-12-25"]);
-    expect(result.current.cachedDraft).toEqual(UNSIGNED_DRAFT_SNAPSHOT);
+    expect(result.current.cachedDraft).toEqual(SAMPLE_DRAFT.draft);
     expect(result.current.pickedDay).toBeNull();
   });
 
@@ -158,11 +166,12 @@ describe("useAllocationReport", () => {
 
     expect(outcome?.success).toBe(true);
     expect(approveReport).toHaveBeenCalledTimes(1);
-    expect(approveReport).toHaveBeenCalledWith(UNSIGNED_DRAFT_SNAPSHOT);
+    expect(approveReport).toHaveBeenCalledWith(SAMPLE_DRAFT.draft);
     expect(result.current.draft?.snapshots).toHaveLength(1);
     expect(result.current.draft?.snapshots[0].report_id).toBe(
       "00000000-0000-0000-0000-000000000007",
     );
+    expect(result.current.draft?.snapshots[0].approved_by_name).toBe("Alice PM");
   });
 
   it("returns failure without calling approveReport when cachedDraft is null", async () => {
@@ -182,16 +191,18 @@ describe("useAllocationReport", () => {
     expect(approveReport).not.toHaveBeenCalled();
   });
 
-  it("fetches ReportHistory snapshots array when pickedDay is set and clears when reset to null", async () => {
+  it("fetches ReportHistory snapshots array by trade date when pickedDay is set and clears when reset to null", async () => {
     const { result } = renderHook(() =>
       useAllocationReport({ draft: SAMPLE_DRAFT, error: null }),
     );
 
-    act(() => result.current.setPickedDay("2026-12-09"));
+    act(() => result.current.setPickedDay("2026-12-10"));
     await waitFor(() => expect(result.current.historyLoading).toBe(false));
-    expect(getHistory).toHaveBeenCalledWith("2026-12-09");
+    expect(getHistory).toHaveBeenCalledWith("2026-12-10");
+    expect(result.current.history?.tradeDate).toBe("2026-12-10");
     expect(result.current.history?.snapshots).toHaveLength(1);
     expect(result.current.history?.snapshots[0].sequence).toBe(6);
+    expect(result.current.history?.snapshots[0].approved_by_name).toBe("Alice PM");
 
     act(() => result.current.setPickedDay(null));
     expect(result.current.pickedDay).toBeNull();

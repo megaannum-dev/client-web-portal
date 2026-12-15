@@ -1,16 +1,50 @@
 "use client";
 
 import { useState } from "react";
-import { ChevronRight, TriangleAlert } from "@/lib/icons";
+import { ChevronRight, ShieldCheck, TriangleAlert } from "@/lib/icons";
 import { Button } from "@/components/ui/Button";
 import { Chip, type ChipTone } from "@/components/ui/Chip";
 import { Fact, Modal } from "@/components/pm/Shared";
-import type { PcStatus, SnapshotView } from "@/lib/pm/allocationReport";
+import type {
+  DraftSchemaWarning,
+  PcStatus,
+  SnapshotView,
+} from "@/lib/pm/allocationReport";
 
 const PC_CHIP: Record<string, { tone: ChipTone; label: string }> = {
   accepted: { tone: "active", label: "Accepted" },
   accepted_with_warnings: { tone: "warm", label: "Accepted with warnings" },
   rejected: { tone: "failed", label: "Rejected" },
+};
+
+const PC_TAG_STYLES: Record<
+  string,
+  { label: string; button: string; dot: string }
+> = {
+  accepted: {
+    label: "Accepted",
+    button:
+      "border-success/30 bg-success-container text-success-on-container",
+    dot: "bg-success",
+  },
+  accepted_with_warnings: {
+    label: "Accepted with warnings",
+    button:
+      "border-caution/30 bg-caution-container text-caution-on-container",
+    dot: "bg-caution",
+  },
+  rejected: {
+    label: "Rejected",
+    button: "border-error/30 bg-error-container text-error-on-container",
+    dot: "bg-error",
+  },
+};
+
+const PC_TAG_WAITING = {
+  label: "Waiting for PC",
+  button:
+    "border-tertiary-fixed-dim bg-tertiary-fixed text-tertiary-on-fixed",
+  dot: "bg-tertiary",
 };
 
 export function PcBadge({ pc }: { pc: PcStatus | null }) {
@@ -40,15 +74,15 @@ function PcIssueSection({
   if (items.length === 0) return null;
   return (
     <div
-      className="rounded-md border px-4 py-3"
-      style={
+      className={[
+        "rounded border px-4 py-3",
         error
-          ? { background: "#ffebee", borderColor: "#ffcdd2", color: "#93000a" }
-          : { background: "#fff6e6", borderColor: "#ffe2b0", color: "#9a5b00" }
-      }
+          ? "border-error/30 bg-warning-container text-error-on-container"
+          : "border-caution/30 bg-caution-container text-caution-on-container",
+      ].join(" ")}
     >
       <div className="flex items-center gap-2 text-[13px] font-bold">
-        <TriangleAlert size={14} strokeWidth={2} /> {title} ({items.length})
+        <TriangleAlert size={14} strokeWidth={1.75} /> {title} ({items.length})
       </div>
       <ul className="mt-1.5 list-disc pl-5 text-[12.5px] leading-[1.6]">
         {items.map((raw, k) => {
@@ -70,6 +104,224 @@ function PcIssueSection({
   );
 }
 
+function PcStatusDetailModal({
+  snapshot,
+  onClose,
+}: {
+  snapshot: SnapshotView;
+  onClose: () => void;
+}) {
+  const pc = snapshot.pc ?? null;
+  const errorCount = pc?.errors.length ?? 0;
+  const warnCount = pc?.warnings.length ?? 0;
+  const approverLabel = snapshot.approved_by_name ?? snapshot.approved_by ?? "—";
+
+  return (
+    <Modal
+      title={`PC Status · Snapshot #${snapshot.sequence}`}
+      subtitle={`Trade date ${snapshot.trade_date}`}
+      onClose={onClose}
+      width={560}
+      centered
+      footer={
+        <Button variant="secondary" className="ml-auto" onClick={onClose}>
+          Close
+        </Button>
+      }
+    >
+      <div className="flex flex-col gap-3.5">
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+          <Fact label="Status" value={<PcBadge pc={pc} />} />
+          <Fact
+            label="Checked time"
+            value={
+              <span className="text-[13.5px] font-semibold">
+                {pc
+                  ? new Date(pc.checkedAt).toLocaleString()
+                  : "Not checked yet"}
+              </span>
+            }
+          />
+          <Fact
+            label="Approved"
+            value={
+              <span className="text-[13.5px] font-semibold">
+                {approverLabel}
+                {snapshot.as_of
+                  ? ` · ${new Date(snapshot.as_of).toLocaleString()}`
+                  : ""}
+              </span>
+            }
+            span
+          />
+          <Fact
+            label="Report ID"
+            value={
+              <span className="break-all font-mono text-[12.5px] font-semibold">
+                {snapshot.report_id ?? "—"}
+              </span>
+            }
+            span
+          />
+        </div>
+
+        {!pc ? (
+          <div className="rounded border border-outline-variant bg-surface-low px-4 py-3 text-[13px] text-secondary">
+            Portfolio Commander has not recorded a check result for this snapshot yet.
+          </div>
+        ) : errorCount === 0 && warnCount === 0 ? (
+          <div className="rounded border border-success/30 bg-success-container px-4 py-3 text-[13px] font-medium text-success-on-container">
+            No errors or warnings reported by Portfolio Commander.
+          </div>
+        ) : (
+          <>
+            <PcIssueSection title="Errors" items={pc.errors} error />
+            <PcIssueSection
+              title="Warnings"
+              items={pc.warnings}
+              error={false}
+            />
+          </>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
+/** Upper-right clickable PC Status tag for an active approved snapshot view. */
+export function PcStatusTag({ snapshot }: { snapshot: SnapshotView }) {
+  const [open, setOpen] = useState(false);
+  const pc = snapshot.pc ?? null;
+  const style = !pc
+    ? PC_TAG_WAITING
+    : (PC_TAG_STYLES[pc.status] ?? {
+        label: pc.status,
+        button: "border-outline-variant bg-surface-low text-secondary",
+        dot: "bg-outline",
+      });
+
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        title="Click to inspect Portfolio Commander status details"
+        className={[
+          "inline-flex h-10 cursor-pointer items-center gap-2.5 rounded border px-3.5 text-left transition-all duration-150",
+          "hover:-translate-y-px hover:shadow-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30",
+          style.button,
+        ].join(" ")}
+      >
+        <span className={["h-2 w-2 shrink-0 rounded-full", style.dot].join(" ")} />
+        <span className="flex flex-col leading-[1.15]">
+          <span className="text-[10px] font-bold uppercase tracking-[0.06em] opacity-80">
+            PC Status
+          </span>
+          <span className="whitespace-nowrap text-[13.5px] font-bold">
+            {style.label}
+          </span>
+        </span>
+        <ChevronRight size={15} strokeWidth={1.75} className="shrink-0 opacity-80" />
+      </button>
+
+      {open && (
+        <PcStatusDetailModal
+          snapshot={snapshot}
+          onClose={() => setOpen(false)}
+        />
+      )}
+    </>
+  );
+}
+
+/** Secondary/tertiary server-side JSON Schema v1.0 validation button + detail modal. */
+export function ValidationIconButton({
+  warnings = [],
+  subtitle = "JSON Schema v1.0",
+}: {
+  warnings?: DraftSchemaWarning[];
+  subtitle?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const warnCount = warnings.length;
+  const hasWarnings = warnCount > 0;
+
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        title="Server-side schema validation — click for details"
+        className={[
+          "inline-flex h-10 cursor-pointer items-center justify-center gap-1.5 rounded border px-3 text-[12.5px] font-semibold transition-all duration-150",
+          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30",
+          hasWarnings
+            ? "border-caution/30 bg-caution-container text-caution-on-container hover:border-caution/60 hover:bg-caution-container/80"
+            : "border-outline-variant bg-surface-lowest text-tertiary hover:border-outline hover:bg-surface-container hover:text-on-surface",
+        ].join(" ")}
+      >
+        {hasWarnings ? (
+          <TriangleAlert size={16} strokeWidth={1.75} className="shrink-0" />
+        ) : (
+          <ShieldCheck size={16} strokeWidth={1.75} className="shrink-0" />
+        )}
+        <span>Validation</span>
+        {hasWarnings && (
+          <span className="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-caution px-1.5 text-[11px] font-bold leading-none text-caution-foreground tabular-nums">
+            {warnCount}
+          </span>
+        )}
+      </button>
+
+      {open && (
+        <Modal
+          title="Server-side Validation"
+          subtitle={subtitle}
+          onClose={() => setOpen(false)}
+          width={560}
+          centered
+          footer={
+            <Button
+              variant="secondary"
+              className="ml-auto"
+              onClick={() => setOpen(false)}
+            >
+              Close
+            </Button>
+          }
+        >
+          {!hasWarnings ? (
+            <div className="rounded border border-success/30 bg-success-container px-4 py-3 text-[13px] text-success-on-container">
+              <div className="mb-1 flex items-center gap-2 font-bold">
+                <ShieldCheck size={16} strokeWidth={1.75} />
+                All server-side checks passed
+              </div>
+              <p>No JSON Schema v1.0 warnings were found for this view.</p>
+            </div>
+          ) : (
+            <div className="rounded border border-caution/30 bg-caution-container px-4 py-3 text-[13px] text-caution-on-container">
+              <div className="mb-1.5 flex items-center gap-2 font-bold">
+                <TriangleAlert size={16} strokeWidth={1.75} />
+                Server-side schema warnings ({warnCount})
+              </div>
+              <p className="mb-2 text-[12.5px]">
+                Soft validation run on the Next.js server against allocation_report v1.0. Approval remains enabled.
+              </p>
+              <ul className="list-disc pl-5 text-[12.5px] leading-[1.6]">
+                {warnings.map((w, idx) => (
+                  <li key={`${w.path}-${idx}`}>
+                    <span className="font-mono font-bold">{w.path}</span> — {w.message}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </Modal>
+      )}
+    </>
+  );
+}
+
 export function PcStatusWidget({
   snapshots,
   selectedIndex,
@@ -86,10 +338,6 @@ export function PcStatusWidget({
   const isSelectable = Boolean(onSelect) && snapshots.length > 1;
   const activeIdx = selectedIndex ?? 0;
 
-  const modalPc = modalSnapshot?.pc ?? null;
-  const modalErrorCount = modalPc?.errors.length ?? 0;
-  const modalWarnCount = modalPc?.warnings.length ?? 0;
-
   return (
     <>
       <div className="flex flex-col gap-2.5">
@@ -100,6 +348,7 @@ export function PcStatusWidget({
           const isSelected = isSelectable && activeIdx === idx;
           const key = snap.report_id ?? `${snap.trade_date}-${snap.sequence}-${idx}`;
           const shortId = snap.report_id ? snap.report_id.slice(-8) : null;
+          const approverLabel = snap.approved_by_name ?? snap.approved_by ?? "—";
 
           const summaryContent = (
             <>
@@ -111,7 +360,7 @@ export function PcStatusWidget({
                 <span className="text-[13px] text-secondary">
                   Snapshot <b className="text-on-surface">#{snap.sequence}</b> · Trade date{" "}
                   <b className="text-on-surface">{snap.trade_date}</b> · Approved by{" "}
-                  <b className="text-on-surface">{snap.approved_by ?? "—"}</b>
+                  <b className="text-on-surface">{approverLabel}</b>
                   {snap.as_of && (
                     <> · {new Date(snap.as_of).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</>
                   )}
@@ -139,7 +388,7 @@ export function PcStatusWidget({
                   </span>
                 )}
                 <span>Details</span>
-                <ChevronRight size={15} strokeWidth={2} />
+                <ChevronRight size={15} strokeWidth={1.75} />
               </div>
             </>
           );
@@ -189,85 +438,10 @@ export function PcStatusWidget({
       </div>
 
       {modalSnapshot && (
-        <Modal
-          title={`PC Status · Snapshot #${modalSnapshot.sequence}`}
-          subtitle={`Trade date ${modalSnapshot.trade_date}`}
+        <PcStatusDetailModal
+          snapshot={modalSnapshot}
           onClose={() => setModalSnapshot(null)}
-          width={560}
-          centered
-          footer={
-            <Button
-              variant="secondary"
-              className="ml-auto"
-              onClick={() => setModalSnapshot(null)}
-            >
-              Close
-            </Button>
-          }
-        >
-          <div className="flex flex-col gap-3.5">
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-              <Fact label="Status" value={<PcBadge pc={modalPc} />} />
-              <Fact
-                label="Checked time"
-                value={
-                  <span className="text-[13.5px] font-semibold">
-                    {modalPc
-                      ? new Date(modalPc.checkedAt).toLocaleString()
-                      : "Not checked yet"}
-                  </span>
-                }
-              />
-              <Fact
-                label="Approved"
-                value={
-                  <span className="text-[13.5px] font-semibold">
-                    {modalSnapshot.approved_by ?? "—"}
-                    {modalSnapshot.as_of
-                      ? ` · ${new Date(modalSnapshot.as_of).toLocaleString()}`
-                      : ""}
-                  </span>
-                }
-                span
-              />
-              <Fact
-                label="Report ID"
-                value={
-                  <span className="break-all font-mono text-[12.5px] font-semibold">
-                    {modalSnapshot.report_id ?? "—"}
-                  </span>
-                }
-                span
-              />
-            </div>
-
-            {!modalPc ? (
-              <div className="rounded-md border border-outline-variant bg-surface-low px-4 py-3 text-[13px] text-secondary">
-                Portfolio Commander has not recorded a check result for this snapshot yet.
-              </div>
-            ) : modalErrorCount === 0 && modalWarnCount === 0 ? (
-              <div
-                className="rounded-md border px-4 py-3 text-[13px] font-medium"
-                style={{
-                  background: "#f0fdf4",
-                  borderColor: "#bbf7d0",
-                  color: "#15803d",
-                }}
-              >
-                No errors or warnings reported by Portfolio Commander.
-              </div>
-            ) : (
-              <>
-                <PcIssueSection title="Errors" items={modalPc.errors} error />
-                <PcIssueSection
-                  title="Warnings"
-                  items={modalPc.warnings}
-                  error={false}
-                />
-              </>
-            )}
-          </div>
-        </Modal>
+        />
       )}
     </>
   );

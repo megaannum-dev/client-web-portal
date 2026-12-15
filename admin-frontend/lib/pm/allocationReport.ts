@@ -27,6 +27,11 @@ export interface SnapshotIntegrity {
   signature: string;
 }
 
+export interface DraftSchemaWarning {
+  path: string;
+  message: string;
+}
+
 export interface PcStatus {
   status: "accepted" | "accepted_with_warnings" | "rejected" | string;
   errors: string[];
@@ -44,10 +49,12 @@ export interface SnapshotView {
   fa_master: string;
   prepared_by: string;
   approved_by?: string;
+  approved_by_name?: string | null;
   models: ReportModel[];
   accounts: ReportAccount[];
   integrity?: SnapshotIntegrity;
   pc?: PcStatus | null;
+  schemaWarnings?: DraftSchemaWarning[];
 }
 
 export interface ReportDraft {
@@ -55,13 +62,16 @@ export interface ReportDraft {
   snapshots: SnapshotView[];
   activityMissing: boolean;
   nonTradingDay: string | null;
+  draftOpenHkt?: string;
   deadlineHkt: string;
+  sourceDay?: string | null;
   activityDays: string[];
+  snapshotTradeDates?: string[];
   usHolidays: string[];
 }
 
 export interface ReportHistory {
-  sourceDay: string;
+  sourceDay: string | null;
   tradeDate: string | null;
   snapshots: SnapshotView[];
 }

@@ -50,7 +50,7 @@ export function DateControl({
   disableWeekends?: boolean;
   /** Additional ISO YYYY-MM-DD dates to disable (e.g. US market holidays). */
   disabledDates?: Set<string>;
-  /** Overrides the default greyed-day legend text when provided. */
+  /** Overrides the default greyed-day legend text when provided; pass "" to hide it. */
   disabledLegend?: string;
   /** IANA timezone (e.g. "Asia/Hong_Kong") used to evaluate "today" and initial month view. */
   timeZone?: string;
@@ -243,14 +243,18 @@ export function DateControl({
           </div>
 
           {/* legend */}
-          <div className="mt-2 flex items-center gap-4 text-[10.5px] text-secondary">
-            {markedDates.size > 0 && (
-              <span className="flex items-center gap-1">
-                <span className="h-1 w-1 rounded-full bg-primary-container" /> {markedLabel}
-              </span>
-            )}
-            <span>{disabledLegend ?? (disableWeekends ? "Greyed = weekend / future" : "Greyed = future")}</span>
-          </div>
+          {(markedDates.size > 0 || disabledLegend !== "") && (
+            <div className="mt-2 flex items-center gap-4 text-[10.5px] text-secondary">
+              {markedDates.size > 0 && (
+                <span className="flex items-center gap-1">
+                  <span className="h-1 w-1 rounded-full bg-primary-container" /> {markedLabel}
+                </span>
+              )}
+              {disabledLegend !== "" && (
+                <span>{disabledLegend ?? (disableWeekends ? "Greyed = weekend / future" : "Greyed = future")}</span>
+              )}
+            </div>
+          )}
 
           {/* range footer */}
           {isRange && (

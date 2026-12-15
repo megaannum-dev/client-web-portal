@@ -143,4 +143,30 @@ describe("U3 DateControl", () => {
     expect(screen.getByRole("button", { name: "1" })).not.toBeDisabled();
     expect(screen.getByRole("button", { name: "2" })).toBeDisabled();
   });
+
+  it("hides the greyed-day legend when disabledLegend is empty string while keeping markedLabel, and keeps default legend when omitted", () => {
+    const { rerender } = render(
+      <DateControl
+        dateLabel="14 Jun 2026"
+        markedDates={new Set(["2026-06-03"])}
+        markedLabel="Has approved snapshot"
+        disabledLegend=""
+        onPickDate={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "14 Jun 2026" }));
+    expect(screen.getByText("Has approved snapshot")).toBeInTheDocument();
+    expect(screen.queryByText(/Greyed =/)).not.toBeInTheDocument();
+
+    rerender(
+      <DateControl
+        dateLabel="14 Jun 2026"
+        markedDates={new Set(["2026-06-03"])}
+        markedLabel="Has approved snapshot"
+        onPickDate={() => {}}
+      />,
+    );
+    expect(screen.getByText("Has approved snapshot")).toBeInTheDocument();
+    expect(screen.getByText("Greyed = weekend / future")).toBeInTheDocument();
+  });
 });
