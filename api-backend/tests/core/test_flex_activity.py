@@ -16,7 +16,7 @@ from app.core import storage
 from app.core.config import Settings
 from app.core.flex_query import FlexUnavailable
 from app.core.ib_ingest import IngestFailed, MarketStillOpen
-from app.libs.post_trade_allocation import scheduler as sched
+from app.libs.allocation_report import scheduler as sched
 
 DAY = date(2026, 6, 9)
 _NOW = datetime(2026, 6, 10, 19, 0, tzinfo=ZoneInfo("America/New_York"))
@@ -220,9 +220,6 @@ def test_run_scheduled_activity_pass_is_gated(monkeypatch):
         calls.append(today)
 
     monkeypatch.setattr(sched, "_ingest_activity_window", fake_window)
-    monkeypatch.setattr(sched, "IB_INGEST_ENABLED", False)
-    monkeypatch.setattr(sched, "PTA_SCHEDULER_ENABLED", False)
-    monkeypatch.setattr(sched, "IB_DIFFERENCE_ENABLED", False)
     monkeypatch.setattr(sched, "ALLOCATION_INGEST_ENABLED", True)
     asyncio.run(sched._run_scheduled())
     assert len(calls) == 1

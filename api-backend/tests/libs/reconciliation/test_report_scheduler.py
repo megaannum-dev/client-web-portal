@@ -18,7 +18,6 @@ from app.libs.reconciliation import report
 def calls(monkeypatch):
     seen = []
     monkeypatch.setattr(sched, "IB_INGEST_ENABLED", False)
-    monkeypatch.setattr(sched, "ALLOCATION_INGEST_ENABLED", False)
     monkeypatch.setattr(sched, "PTA_SCHEDULER_ENABLED", True)
     monkeypatch.setattr(pta_service.PostTradeAllocationService, "run", lambda self: seen.append("pta") or [])
     monkeypatch.setattr(report, "generate_differences", lambda db: seen.append("diff") or [])

@@ -92,7 +92,6 @@ def test_start_scheduler_returns_none_when_disabled(monkeypatch):
     # Three independent gates start the loop -- all must be off.
     monkeypatch.setattr(sched, "PTA_SCHEDULER_ENABLED", False)
     monkeypatch.setattr(sched, "IB_INGEST_ENABLED", False)
-    monkeypatch.setattr(sched, "ALLOCATION_INGEST_ENABLED", False)
     monkeypatch.setattr(sched, "IB_DIFFERENCE_ENABLED", False)
     assert sched.start_scheduler() is None
 
