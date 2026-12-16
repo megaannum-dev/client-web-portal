@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import date, datetime
+from datetime import date, datetime, time
 from decimal import Decimal
 from io import BytesIO
 from zoneinfo import ZoneInfo
@@ -11,7 +11,9 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from app.core import flex_activity as fa
+from app.core import ib_ingest
 from app.core import storage
+from app.core.config import Settings
 from app.core.flex_query import FlexUnavailable
 from app.core.ib_ingest import IngestFailed, MarketStillOpen
 from app.libs.post_trade_allocation import scheduler as sched
@@ -139,7 +141,13 @@ def test_failed_ingest_leaves_no_file(monkeypatch, store, raw, exc):
     assert store.files == {}
 
 
+def _pin_market_window(monkeypatch) -> None:
+    pinned = Settings(ib_before_market=time(9, 30), ib_after_market=time(18, 0))
+    monkeypatch.setattr(ib_ingest, "get_settings", lambda: pinned)
+
+
 def test_ingest_refuses_future_and_open_market(monkeypatch, store):
+    _pin_market_window(monkeypatch)
     _download(monkeypatch, GOOD)
     with pytest.raises(MarketStillOpen):
         fa.ingest_activity_day(date(2026, 6, 11), now=_NOW)
@@ -147,6 +155,34 @@ def test_ingest_refuses_future_and_open_market(monkeypatch, store):
     with pytest.raises(MarketStillOpen):
         fa.ingest_activity_day(date(2026, 6, 10), now=early)
     assert store.files == {}
+
+
+def test_activity_window_allows_outside_market_hours(monkeypatch, store):
+    """09:29 and 18:00 ingest; 09:30 and 17:59 do not. A past day still downloads."""
+    _pin_market_window(monkeypatch)
+    calls: list[date] = []
+
+    def down(day):
+        calls.append(day)
+        return GOOD
+
+    monkeypatch.setattr(fa, "download_activity_day", down)
+    et = ZoneInfo("America/New_York")
+
+    with pytest.raises(MarketStillOpen):
+        fa.ingest_activity_day(DAY, now=datetime(2026, 6, 9, 9, 30, tzinfo=et))
+    with pytest.raises(MarketStillOpen):
+        fa.ingest_activity_day(DAY, now=datetime(2026, 6, 9, 17, 59, tzinfo=et))
+    assert calls == []
+    assert store.files == {}
+
+    fa.ingest_activity_day(DAY, now=datetime(2026, 6, 9, 9, 29, tzinfo=et))
+    fa.ingest_activity_day(DAY, now=datetime(2026, 6, 9, 18, 0, tzinfo=et))
+    assert calls == [DAY, DAY]
+
+    with pytest.raises(IngestFailed):
+        fa.ingest_activity_day(date(2026, 6, 8), now=datetime(2026, 6, 9, 10, 0, tzinfo=et))
+    assert calls[-1] == date(2026, 6, 8)
 
 
 def test_gap_fill_retries_days_whose_fetch_failed(monkeypatch, store):

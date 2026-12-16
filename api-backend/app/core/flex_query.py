@@ -17,9 +17,10 @@ import contextlib
 import logging
 import os
 import time
-from datetime import date
+from datetime import date, datetime
 from functools import lru_cache
 from typing import Iterator, NamedTuple, Protocol
+from zoneinfo import ZoneInfo
 
 from app.core import flex_import
 from app.core.config import get_settings
@@ -177,7 +178,10 @@ def _flex_date_range(day: date | None) -> Iterator[None]:
     ``FLEXREPORT_URL``) + those params by plain string concatenation, so an
     ``fd=``/``td=``/``&`` prefix stuffed into that env var rides along.
     """
-    if day is None:
+    # Today keeps the default Flex URL. An explicit same-day fd/td often
+    # comes back as IB 1001; the query's saved period still downloads.
+    # New York date, same clock as the ingest.
+    if day is None or day == datetime.now(ZoneInfo("America/New_York")).date():
         yield
         return
 

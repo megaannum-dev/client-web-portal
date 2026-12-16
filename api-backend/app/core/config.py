@@ -1,6 +1,7 @@
 from datetime import time
 from functools import lru_cache
 
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -55,14 +56,23 @@ class Settings(BaseSettings):
     ib_flex_query_id: str | None = None
     ib_flex_activity_query_id: str | None = None  # Activity Flex ("AF"); same token
     ib_flex_cache_ttl_seconds: int = 900
+    # ET cash-session window. Same-day Flex ingest is refused only while the
+    # Eastern clock is inside [ib_before_market, ib_after_market).
+    ib_before_market: time = time(9, 30)
     # ET clock time after which today's Flex session may be ingested (HH:MM).
     ib_after_market: time = time(18, 0)
+
+    @model_validator(mode="after")
+    def _market_window_is_ordered(self) -> "Settings":
+        if self.ib_before_market >= self.ib_after_market:
+            raise ValueError("ib_before_market must be strictly before ib_after_market")
+        return self
 
     # Master accounts and the client accounts configured under each.
     # JSON object, for example {"F1234567": ["U1111111", "U2222222"]}.
     # Empty dict means no masters are configured. get_settings is cached,
     # so a change needs an API process restart.
-    ib_accounts: dict[str, list[str]] = {"F18869283": ["U18018569", "U17828576", "U15738525", "U17935787"]}
+    ib_accounts: dict[str, list[str]] = {}
 
 
 # D-4: roles in this set see every client_profiles row, unfiltered. Only ADMIN is

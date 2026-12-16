@@ -19,11 +19,12 @@ Run: .venv/Scripts/python.exe -m pytest -q tests/core/test_ib_ingest.py
 from __future__ import annotations
 
 import types
-from datetime import date, datetime
+from datetime import date, datetime, time
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
+from pydantic import ValidationError
 
 from app.core import flex_query as flex_query_module
 from app.core import ib_ingest as service_module
@@ -119,9 +120,11 @@ class FakeLoader:
 def _isolate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     settings = Settings(  # type: ignore[call-arg]
         storage_root=str(tmp_path), ib_flex_token="tok", ib_flex_query_id="qid",
+        ib_before_market=time(9, 30), ib_after_market=time(18, 0),
     )
     monkeypatch.setattr(storage_module, "get_settings", lambda: settings)
     monkeypatch.setattr(flex_query_module, "get_settings", lambda: settings)
+    monkeypatch.setattr(service_module, "get_settings", lambda: settings)
     get_storage.cache_clear()
 
     monkeypatch.setitem(__import__("sys").modules, "ib_async", _stub_ib_async())
@@ -216,20 +219,35 @@ def test_stored_fetcher_reads_back_what_was_ingested(_isolate: FakeLoader) -> No
 # --- 4. The market-hours guard ---------------------------------------------------------
 
 
-def test_guard_refuses_today_before_close_and_allows_after_or_for_past_days(
+def test_guard_refuses_today_during_market_hours_and_allows_outside(
     _isolate: FakeLoader,
 ) -> None:
+    """Same-day ingest is refused only inside [09:30, 18:00)."""
     today = date(2026, 9, 21)
+    FakeReport.data_to_return = _good_xml(today)
+
+    ingest_day(today, now=datetime(2026, 9, 21, 9, 29, tzinfo=_ET))
+    assert len(FakeReport.calls) == 1
+
+    with pytest.raises(MarketStillOpen):
+        ingest_day(today, now=datetime(2026, 9, 21, 9, 30, tzinfo=_ET))
+    assert len(FakeReport.calls) == 1  # open instant is inside the window
 
     with pytest.raises(MarketStillOpen):
         ingest_day(today, now=datetime(2026, 9, 21, 17, 59, tzinfo=_ET))
-    assert FakeReport.calls == []  # never even tried to download
-
-    FakeReport.data_to_return = _good_xml(today)
-    ingest_day(today, now=datetime(2026, 9, 21, 18, 0, tzinfo=_ET))
     assert len(FakeReport.calls) == 1
+
+    ingest_day(today, now=datetime(2026, 9, 21, 18, 0, tzinfo=_ET))
+    assert len(FakeReport.calls) == 2  # close instant is outside the window
 
     yesterday = date(2026, 9, 20)
     FakeReport.data_to_return = _good_xml(yesterday)
     ingest_day(yesterday, now=datetime(2026, 9, 21, 10, 0, tzinfo=_ET))
-    assert len(FakeReport.calls) == 2
+    assert len(FakeReport.calls) == 3
+
+
+def test_settings_reject_inverted_market_window() -> None:
+    with pytest.raises(ValidationError):
+        Settings(ib_before_market=time(18, 0), ib_after_market=time(9, 30))
+    with pytest.raises(ValidationError):
+        Settings(ib_before_market=time(9, 30), ib_after_market=time(9, 30))

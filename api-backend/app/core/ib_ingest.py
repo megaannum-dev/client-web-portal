@@ -32,11 +32,24 @@ _MARKET_TZ = ZoneInfo("America/New_York")
 
 
 class MarketStillOpen(RuntimeError):
-    """`day` is today (or later) and it isn't after market close yet."""
+    """`day` is in the future, or it is today and the ET clock is inside market hours.
+
+    Market hours are the half-open window [ib_before_market, ib_after_market).
+    """
 
 
 class IngestFailed(RuntimeError):
     """The Flex response was not a usable statement for `day`."""
+
+
+def session_in_progress(now: datetime) -> bool:
+    """True when `now`'s clock time is inside [ib_before_market, ib_after_market).
+
+    Callers compare `now` in Eastern Time. The open instant is inside the
+    window; the close instant is not, so ingest is allowed at ib_after_market.
+    """
+    settings = get_settings()
+    return settings.ib_before_market <= now.time() < settings.ib_after_market
 
 
 def archived_days() -> list[date]:
@@ -85,9 +98,9 @@ def ingest_day(day: date, *, now: datetime | None = None) -> tuple[int, int, int
     now = now or datetime.now(_MARKET_TZ)
     # A past day is fetchable at any hour, so backfill and the caller's
     # multi-day catch-up window work; only the in-progress session is
-    # refused, and only until the close. Guard lives here, not in each
-    # caller (scheduler, route) -- one shared check instead of one per
-    # caller that a sibling path can forget.
+    # refused, and only while the ET clock is inside market hours. Guard
+    # lives here, not in each caller (scheduler, route) -- one shared check
+    # instead of one per caller that a sibling path can forget.
     #
     # A FUTURE day is refused outright, at any hour. It is not merely
     # pointless: storage keys are named after the requested day, and
@@ -96,9 +109,9 @@ def ingest_day(day: date, *, now: datetime | None = None) -> tuple[int, int, int
     # reconciliation view until someone deleted it by hand.
     if day > now.date():
         raise MarketStillOpen(f"{day} is in the future — refusing to ingest")
-    if day == now.date() and now.time() < get_settings().ib_after_market:
+    if day == now.date() and session_in_progress(now):
         raise MarketStillOpen(
-            f"{day} is still in progress — refusing to ingest before market close"
+            f"{day} is still in progress — refusing to ingest during market hours"
         )
 
     raw = download_day(day).data  # bytes
