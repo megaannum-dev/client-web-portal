@@ -59,7 +59,23 @@ export function PcBadge({ pc }: { pc: PcStatus | null }) {
 function splitPcIssue(line: string): { field: string | null; detail: string } {
   const idx = line.indexOf(": ");
   if (idx <= 0) return { field: null, detail: line };
-  return { field: line.slice(0, idx), detail: line.slice(idx + 2) };
+  const rawField = line.slice(0, idx);
+  const detail = line.slice(idx + 2);
+  const dotIdx = rawField.indexOf(".");
+  let formattedField = rawField;
+  if (dotIdx > 0 && dotIdx < rawField.length - 1) {
+    const entity = rawField.slice(0, dotIdx);
+    const attr = rawField
+      .slice(dotIdx + 1)
+      .split("_")
+      .filter(Boolean)
+      .map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
+      .join(" ");
+    if (attr) {
+      formattedField = `${entity} · ${attr}`;
+    }
+  }
+  return { field: formattedField, detail };
 }
 
 function PcIssueSection({
@@ -91,7 +107,7 @@ function PcIssueSection({
             <li key={k}>
               {field ? (
                 <>
-                  <span className="font-mono font-semibold">{field}</span>: {detail}
+                  <strong className="font-bold text-on-surface">{field}</strong>: {detail}
                 </>
               ) : (
                 detail
@@ -234,6 +250,39 @@ export function PcStatusTag({ snapshot }: { snapshot: SnapshotView }) {
   );
 }
 
+export function ValidationWarningsBox({
+  warnings,
+  title,
+  intro = "Problematic cells are highlighted in orange in the table below. Approval remains enabled.",
+}: {
+  warnings: DraftSchemaWarning[];
+  title?: string;
+  intro?: string;
+}) {
+  if (warnings.length === 0) return null;
+  const heading =
+    title ?? `Server-side validation warnings (${warnings.length})`;
+  return (
+    <div className="rounded border border-caution/30 bg-caution-container px-4 py-3 text-[13px] text-caution-on-container">
+      <div className="mb-1.5 flex items-center gap-2 font-bold">
+        <TriangleAlert size={16} strokeWidth={1.75} className="shrink-0" />
+        <span>{heading}</span>
+      </div>
+      {intro && <p className="mb-2 text-[12.5px]">{intro}</p>}
+      <ul className="list-disc pl-5 text-[12.5px] leading-[1.6]">
+        {warnings.map((w, idx) => (
+          <li key={`${w.path}-${idx}`}>
+            <strong className="font-bold text-on-surface">
+              {w.refLabel ?? w.path}
+            </strong>{" "}
+            — {w.message}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 /** Secondary/tertiary server-side JSON Schema v1.0 validation button + detail modal. */
 export function ValidationIconButton({
   warnings = [],
@@ -299,22 +348,7 @@ export function ValidationIconButton({
               <p>No JSON Schema v1.0 warnings were found for this view.</p>
             </div>
           ) : (
-            <div className="rounded border border-caution/30 bg-caution-container px-4 py-3 text-[13px] text-caution-on-container">
-              <div className="mb-1.5 flex items-center gap-2 font-bold">
-                <TriangleAlert size={16} strokeWidth={1.75} />
-                Server-side schema warnings ({warnCount})
-              </div>
-              <p className="mb-2 text-[12.5px]">
-                Soft validation run on the Next.js server against allocation_report v1.0. Approval remains enabled.
-              </p>
-              <ul className="list-disc pl-5 text-[12.5px] leading-[1.6]">
-                {warnings.map((w, idx) => (
-                  <li key={`${w.path}-${idx}`}>
-                    <span className="font-mono font-bold">{w.path}</span> — {w.message}
-                  </li>
-                ))}
-              </ul>
-            </div>
+            <ValidationWarningsBox warnings={warnings} />
           )}
         </Modal>
       )}

@@ -5,6 +5,7 @@ import {
   loadAllocationSchema,
   validateAllocationDraft,
 } from "@/lib/pm/validateAllocationDraft";
+import { validateAllocationDraftCore } from "@/lib/pm/allocationValidationCore";
 
 function makeValidUnsignedDraft(): Record<string, unknown> {
   return {
@@ -271,5 +272,113 @@ describe("validateAllocationDraft", () => {
         `Expected warning for path "${expectedPath}", got: ${JSON.stringify(warnings)}`
       ).toBe(true);
     }
+  });
+
+  it("enriches account and model warnings with semantic refLabel (IB account only), accountIndex, and field", () => {
+    const draft = makeValidUnsignedDraft();
+    const accounts = draft.accounts as Record<string, unknown>[];
+    accounts[0].ib_account = "U15738525";
+    accounts[0].client_ref = "";
+    accounts[0].account_value_usd = -1;
+    accounts.push({
+      ib_account: "",
+      client_ref: "CLI-002",
+      model_code: "GROWTH1",
+      capital_usd: 100000,
+      account_value_usd: 100000,
+      status: "active",
+      effective_from: "2026-12-01",
+      permissions: ["stocks", "crypto"],
+      mandate_ok: true,
+      change: "none",
+    });
+    (draft.models as Record<string, unknown>[])[0].account_count = 1.5;
+
+    const warnings = validateAllocationDraftCore(draft);
+
+    const clientRefWarning = warnings.find(
+      (w) => w.path === "accounts[0].client_ref"
+    );
+    expect(clientRefWarning).toMatchObject({
+      accountIndex: 0,
+      field: "client_ref",
+      refLabel: "U15738525 · Client Ref",
+    });
+    expect(clientRefWarning?.refLabel).not.toContain("CLI-");
+
+    const valueWarning = warnings.find(
+      (w) => w.path === "accounts[0].account_value_usd"
+    );
+    expect(valueWarning).toMatchObject({
+      accountIndex: 0,
+      field: "account_value_usd",
+      refLabel: "U15738525 · Value at IB",
+    });
+
+    const row2AcctWarning = warnings.find(
+      (w) => w.path === "accounts[1].ib_account"
+    );
+    expect(row2AcctWarning).toMatchObject({
+      accountIndex: 1,
+      field: "ib_account",
+      refLabel: "Row 2 · Account",
+    });
+
+    const row2PermWarning = warnings.find(
+      (w) => w.path === "accounts[1].permissions[1]"
+    );
+    expect(row2PermWarning).toMatchObject({
+      accountIndex: 1,
+      field: "permissions",
+      refLabel: "Row 2 · Permissions",
+    });
+
+    const modelCountWarning = warnings.find(
+      (w) => w.path === "models[0].account_count"
+    );
+    expect(modelCountWarning).toMatchObject({
+      field: "account_count",
+      refLabel: "Model GROWTH1 · Account Count",
+    });
+
+    const emptyModelsDraft = { ...makeValidUnsignedDraft(), models: [] };
+    const emptyModelsWarning = validateAllocationDraftCore(emptyModelsDraft).find(
+      (w) => w.path === "models"
+    );
+    expect(emptyModelsWarning?.refLabel).toBe("Model Allocation");
+  });
+
+  it("emits soft business warnings for mandate_ok === false and account model_code missing from models", () => {
+    const draft = makeValidUnsignedDraft();
+    const acct = (draft.accounts as Record<string, unknown>[])[0];
+    acct.ib_account = "U15738525";
+    acct.mandate_ok = false;
+    acct.model_code = "VALUE1";
+
+    const warnings = validateAllocationDraftCore(draft);
+    expect(warnings).toContainEqual({
+      path: "accounts[0].mandate_ok",
+      accountIndex: 0,
+      field: "mandate_ok",
+      refLabel: "U15738525 · Mandate",
+      message:
+        "Discretionary mandate is missing — verify signed mandate before approval.",
+    });
+    expect(warnings).toContainEqual({
+      path: "accounts[0].model_code",
+      accountIndex: 0,
+      field: "model_code",
+      refLabel: "U15738525 · Model",
+      message: 'Model "VALUE1" is not in the Model Allocation section.',
+    });
+
+    // When model_code already fails schema pattern validation, avoid duplicate accounts[i].model_code warning
+    const badPatternDraft = makeValidUnsignedDraft();
+    (badPatternDraft.accounts as Record<string, unknown>[])[0].model_code = "bad";
+    const badPatternWarnings = validateAllocationDraftCore(badPatternDraft).filter(
+      (w) => w.path === "accounts[0].model_code"
+    );
+    expect(badPatternWarnings).toHaveLength(1);
+    expect(badPatternWarnings[0].message).toContain("Must match pattern");
   });
 });

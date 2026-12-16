@@ -217,16 +217,23 @@ describe("AllocationReportPage (RSC + Client Shell)", () => {
       screen.queryByText(/Schema warnings \(2\) — approval remains enabled/i),
     ).not.toBeInTheDocument();
 
-    // Validation button shows badge count 2 and opens detail modal
+    // Problematic cell is highlighted in orange
+    const badCell = screen.getByText("BAD").closest("td")!;
+    expect(badCell.className).toContain("bg-primary-fixed");
+
+    // Validation button shows badge count 3 and opens detail modal with semantic refLabels
     const valBtn = screen.getByRole("button", { name: /Validation/i });
-    expect(within(valBtn).getByText("2")).toBeInTheDocument();
+    expect(within(valBtn).getByText("3")).toBeInTheDocument();
     fireEvent.click(valBtn);
 
     expect(
-      screen.getByText("Server-side schema warnings (2)"),
+      screen.getByText("Server-side validation warnings (3)"),
     ).toBeInTheDocument();
-    expect(screen.getByText("models")).toBeInTheDocument();
-    expect(screen.getByText("accounts[0].ib_account")).toBeInTheDocument();
+    expect(
+      screen.getAllByText("Model Allocation").length,
+    ).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText("BAD · Account")).toBeInTheDocument();
+    expect(screen.getByText("BAD · Model")).toBeInTheDocument();
     fireEvent.click(screen.getAllByRole("button", { name: "Close" })[0]);
 
     const approveBtn = screen.getByRole("button", { name: /Approve & sign/i });
@@ -238,12 +245,13 @@ describe("AllocationReportPage (RSC + Client Shell)", () => {
         "A signed report cannot be changed; a trade date still accepts further snapshots while open.",
       ),
     ).toBeInTheDocument();
-    expect(screen.getByText(/with 2 schema warning\(s\)/i)).toBeInTheDocument();
+    expect(screen.getByText("3 validation issues detected")).toBeInTheDocument();
+    expect(screen.getByText("BAD · Account")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Go back & fix" }),
+    ).toBeInTheDocument();
 
-    const modalButtons = screen.getAllByRole("button", {
-      name: /Approve & sign/i,
-    });
-    fireEvent.click(modalButtons[modalButtons.length - 1]);
+    fireEvent.click(screen.getByRole("button", { name: /Approve anyway/i }));
 
     await waitFor(() => {
       expect(approveReport).toHaveBeenCalledWith(
@@ -454,7 +462,7 @@ describe("AllocationReportPage (RSC + Client Shell)", () => {
     expect(
       screen.getByText("00000000-0000-0000-0000-000000000009"),
     ).toBeInTheDocument();
-    expect(screen.getByText("accounts[0].capital_usd")).toBeInTheDocument();
+    expect(screen.getByText("accounts[0] · Capital Usd")).toBeInTheDocument();
     expect(
       screen.getByText(/100,000 is below the DIV minimum of 500,000/),
     ).toBeInTheDocument();
@@ -504,5 +512,48 @@ describe("AllocationReportPage (RSC + Client Shell)", () => {
         "The draft trade date has already passed; reload and review again",
       );
     });
+  });
+
+  it("formats Entity.snake_case_field in PC Status modal as bold Entity · Title Case", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date("2026-06-22T03:00:00Z"));
+
+    vi.mocked(getHistory).mockResolvedValueOnce({
+      success: true,
+      data: {
+        sourceDay: "2026-06-12",
+        tradeDate: "2026-06-15",
+        snapshots: [
+          {
+            ...SIGNED_BASE,
+            sequence: 5,
+            trade_date: "2026-06-15",
+            pc: {
+              status: "rejected",
+              checkedAt: "2026-06-15T18:10:00+08:00",
+              errors: [
+                "U17935787.mandate_ok: Discretionary mandate flag is false; PC cannot stage allocation.",
+              ],
+              warnings: [
+                "U17935787.capital_usd: Allocated capital exceeds current IB NAV.",
+              ],
+            },
+          },
+        ],
+      },
+    });
+
+    const page = await AllocationReportPage();
+    render(page);
+
+    fireEvent.click(screen.getByRole("button", { name: "Current draft" }));
+    fireEvent.click(screen.getByRole("button", { name: "15" }));
+    await waitFor(() => expect(screen.getByText("#5")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("button", { name: /Rejected/i }));
+    const mandateHeading = screen.getByText("U17935787 · Mandate Ok");
+    expect(mandateHeading).toHaveClass("font-bold", "text-on-surface");
+    expect(mandateHeading).not.toHaveClass("font-mono");
+    expect(screen.getByText("U17935787 · Capital Usd")).toBeInTheDocument();
   });
 });

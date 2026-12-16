@@ -22,10 +22,15 @@ import { Modal } from "@/components/pm/Shared";
 import {
   PcStatusTag,
   ValidationIconButton,
+  ValidationWarningsBox,
 } from "@/components/pm/allocation-report/PcStatusWidget";
 import { useAllocationReport } from "@/hooks/api/useAllocationReport";
 import { useCanEdit } from "@/hooks/usePageAccess";
-import type { ReportDraft, SnapshotView } from "@/lib/pm/allocationReport";
+import type {
+  DraftSchemaWarning,
+  ReportDraft,
+  SnapshotView,
+} from "@/lib/pm/allocationReport";
 import AllocationReportSkeleton from "@/app/(roles)/pm/allocation-report/Skeleton";
 
 export interface AllocationReportClientProps {
@@ -75,6 +80,24 @@ function MetaDivider() {
   );
 }
 
+function buildProblemCellMap(
+  warnings: DraftSchemaWarning[] | undefined,
+): Map<string, string> {
+  const map = new Map<string, string>();
+  if (!warnings) return map;
+  for (const w of warnings) {
+    if (w.accountIndex !== undefined && w.field) {
+      const key = `${w.accountIndex}:${w.field}`;
+      const existing = map.get(key);
+      map.set(key, existing ? `${existing}; ${w.message}` : w.message);
+    }
+  }
+  return map;
+}
+
+const PROBLEM_CELL_CLASS =
+  "bg-primary-fixed ring-1 ring-inset ring-primary-fixed-dim";
+
 function ReportBody({
   snapshot,
   selectedModel,
@@ -90,9 +113,14 @@ function ReportBody({
     (sum, m) => sum + m.capital_total_usd,
     0,
   );
+  const indexedAccounts = snapshot.accounts.map((account, accountIndex) => ({
+    account,
+    accountIndex,
+  }));
   const filteredAccounts = selectedModel
-    ? snapshot.accounts.filter((a) => a.model_code === selectedModel)
-    : snapshot.accounts;
+    ? indexedAccounts.filter((item) => item.account.model_code === selectedModel)
+    : indexedAccounts;
+  const problemMap = buildProblemCellMap(snapshot.schemaWarnings);
 
   return (
     <>
@@ -196,39 +224,66 @@ function ReportBody({
               </tr>
             </thead>
             <tbody>
-              {filteredAccounts.map((a, idx) => (
-                <tr
-                  key={`${a.ib_account}|${a.model_code}|${idx}`}
-                  className="border-t border-outline-variant transition-colors hover:bg-surface-container"
-                >
-                  <td className={`${TD_BASE} font-mono font-semibold`}>
-                    {a.ib_account}
-                  </td>
-                  <td className={TD_BASE}>{a.client_ref}</td>
-                  <td className={`${TD_BASE} font-semibold`}>{a.model_code}</td>
-                  <td className={`${TD_BASE} text-secondary`}>{a.status}</td>
-                  <td className={`${TD_BASE} text-secondary`}>{a.change}</td>
-                  <td className={`${TD_BASE} text-right font-semibold tabular-nums`}>
-                    {usd(a.capital_usd)}
-                  </td>
-                  <td className={`${TD_BASE} text-right tabular-nums`}>
-                    {usd(a.account_value_usd)}
-                  </td>
-                  <td className={`${TD_BASE} text-secondary tabular-nums`}>
-                    {a.cash_date ?? "—"}
-                  </td>
-                  <td className={TD_BASE}>
-                    {a.mandate_ok ? (
-                      <Chip tone="active">OK</Chip>
-                    ) : (
-                      <Chip tone="failed">Missing</Chip>
-                    )}
-                  </td>
-                  <td className={`${TD_BASE} text-secondary`}>
-                    {a.permissions.join(", ") || "—"}
-                  </td>
-                </tr>
-              ))}
+              {filteredAccounts.map(({ account: a, accountIndex }) => {
+                const cellProps = (field: string, extra = "") => {
+                  const problem = problemMap.get(`${accountIndex}:${field}`);
+                  return {
+                    className: [TD_BASE, extra, problem ? PROBLEM_CELL_CLASS : ""]
+                      .filter(Boolean)
+                      .join(" "),
+                    title: problem,
+                  };
+                };
+                return (
+                  <tr
+                    key={`${a.ib_account}|${a.model_code}|${accountIndex}`}
+                    className="border-t border-outline-variant transition-colors hover:bg-surface-container"
+                  >
+                    <td {...cellProps("ib_account", "font-mono font-semibold")}>
+                      {a.ib_account}
+                    </td>
+                    <td {...cellProps("client_ref")}>{a.client_ref}</td>
+                    <td {...cellProps("model_code", "font-semibold")}>
+                      {a.model_code}
+                    </td>
+                    <td {...cellProps("status", "text-secondary")}>
+                      {a.status}
+                    </td>
+                    <td {...cellProps("change", "text-secondary")}>
+                      {a.change}
+                    </td>
+                    <td
+                      {...cellProps(
+                        "capital_usd",
+                        "text-right font-semibold tabular-nums",
+                      )}
+                    >
+                      {usd(a.capital_usd)}
+                    </td>
+                    <td
+                      {...cellProps(
+                        "account_value_usd",
+                        "text-right tabular-nums",
+                      )}
+                    >
+                      {usd(a.account_value_usd)}
+                    </td>
+                    <td {...cellProps("cash_date", "text-secondary tabular-nums")}>
+                      {a.cash_date ?? "—"}
+                    </td>
+                    <td {...cellProps("mandate_ok")}>
+                      {a.mandate_ok ? (
+                        <Chip tone="active">OK</Chip>
+                      ) : (
+                        <Chip tone="failed">Missing</Chip>
+                      )}
+                    </td>
+                    <td {...cellProps("permissions", "text-secondary")}>
+                      {a.permissions.join(", ") || "—"}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -351,7 +406,8 @@ export function AllocationReportClient({
       ? (history.snapshots[selectedHistIdx] ?? history.snapshots[0])
       : null;
 
-  const draftWarningsCount = draft.draft?.schemaWarnings?.length ?? 0;
+  const draftWarnings = draft.draft?.schemaWarnings ?? [];
+  const draftWarningsCount = draftWarnings.length;
 
   return (
     <div className="relative -mx-16 -my-8 min-h-[calc(100vh_-_64px)]">
@@ -734,7 +790,7 @@ export function AllocationReportClient({
             onClose={() => {
               if (!busy) setConfirming(false);
             }}
-            width={470}
+            width={draftWarningsCount > 0 ? 540 : 470}
             centered
             footer={
               <>
@@ -744,27 +800,36 @@ export function AllocationReportClient({
                   disabled={busy}
                   onClick={() => setConfirming(false)}
                 >
-                  Cancel
+                  {draftWarningsCount > 0 ? "Go back & fix" : "Cancel"}
                 </Button>
                 <Button
                   icon={Check}
                   disabled={busy}
                   onClick={() => void submit()}
                 >
-                  {busy ? "Signing…" : "Approve & sign"}
+                  {busy
+                    ? "Signing…"
+                    : draftWarningsCount > 0
+                      ? "Approve anyway"
+                      : "Approve & sign"}
                 </Button>
               </>
             }
           >
-            <div className="text-[13.5px] leading-[1.6] text-secondary">
-              <b className="text-on-surface">
-                {draft.draft?.accounts.length ?? 0} accounts
-              </b>{" "}
-              across {draft.draft?.models.length ?? 0} models
+            <div className="flex flex-col gap-3.5">
+              <div className="text-[13.5px] leading-[1.6] text-secondary">
+                <b className="text-on-surface">
+                  {draft.draft?.accounts.length ?? 0} accounts
+                </b>{" "}
+                across {draft.draft?.models.length ?? 0} models.
+              </div>
               {draftWarningsCount > 0 && (
-                <> with {draftWarningsCount} schema warning(s)</>
+                <ValidationWarningsBox
+                  warnings={draftWarnings}
+                  title={`${draftWarningsCount} validation ${draftWarningsCount === 1 ? "issue" : "issues"} detected`}
+                  intro="We recommend going back to fix the highlighted cells before approving & signing this report."
+                />
               )}
-              .
             </div>
           </Modal>
         )}

@@ -30,6 +30,9 @@ export interface SnapshotIntegrity {
 export interface DraftSchemaWarning {
   path: string;
   message: string;
+  refLabel?: string;
+  accountIndex?: number;
+  field?: string;
 }
 
 export interface PcStatus {
