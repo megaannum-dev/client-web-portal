@@ -25,7 +25,8 @@ class CrmAllocationSnapshot(Base):
     __tablename__ = "crm_allocation_snapshots"
     __table_args__ = (
         Index("ix_crm_allocation_snapshots_trade_date", "trade_date"),
-        UniqueConstraint("sequence", name="one_per_sequence"),
+        Index("by_trade_date_created_at", "trade_date", "created_at"),
+        UniqueConstraint("report_id", name="one_per_report_id"),
     )
 
     id: Mapped[int] = mapped_column(_BIGINT_PK, primary_key=True, autoincrement=True)

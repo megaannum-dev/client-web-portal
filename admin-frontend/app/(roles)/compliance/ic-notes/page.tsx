@@ -104,7 +104,7 @@ export default function IcMeetingNotesPage() {
   return (
     <div className="mx-auto">
       <PageHeader
-        title="IC Meeting Notes"
+        title="Weekly IC Meeting Notes"
         subtitle="Investment Committee minutes and notes, shared across roles."
         actions={canEdit && <Button icon={Upload} onClick={() => setUploadOpen(true)}>Upload Notes</Button>}
       />

@@ -1,16 +1,16 @@
-"""Allocation report router: review the day's draft, approve + sign it, read the history."""
+"""Allocation report router: review the day's draft, approve + sign it, browse historical snapshots."""
 
 from __future__ import annotations
 
 from datetime import date as Date
 from typing import Annotated
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.libs.allocation_report.schemas import ApproveIn, ApproveOut, DraftOut, SnapshotListOut
-from app.libs.allocation_report.service import SNAPSHOT_DEADLINE_HKT, AllocationReportService
+from app.libs.allocation_report.schemas import ApproveIn, ApproveOut, DraftOut, HistoryOut
+from app.libs.allocation_report.service import AllocationReportService
 from app.libs.auth.actions import Action
 from app.libs.auth.deps import require_action
 from app.models.users import User
@@ -28,17 +28,21 @@ def get_draft(
     _: Annotated[User, Depends(require_action(Action.ALLOCATION_REPORT_VIEW))],
     trade_date: Date | None = None,  # typed so a malformed date is a 422
 ) -> object:
-    d = service.build_draft(trade_date)
-    return DraftOut(
-        tradeDate=d.trade_date.isoformat() if d.trade_date else None,
-        sourceDay=d.source_day.isoformat() if d.source_day else None,
-        activityMissing=d.activity_missing,
-        deadlineHkt=SNAPSHOT_DEADLINE_HKT.strftime("%H:%M"),
-        content=d.content,
-        draftDigest=d.digest,
-        errors=[e.as_dict() for e in d.errors],
-        warnings=[w.as_dict() for w in d.warnings],
-    )
+    return service.get_draft_out(trade_date)
+
+
+@router.get("/history", response_model=HistoryOut)
+def get_history(
+    service: Annotated[AllocationReportService, Depends(_get_service)],
+    _: Annotated[User, Depends(require_action(Action.ALLOCATION_REPORT_VIEW))],
+    trade_date: Date | None = None,
+    source_day: Date | None = None,
+) -> object:
+    if trade_date is None and source_day is None:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "trade_date or source_day is required")
+    if trade_date is not None:
+        return service.get_history_by_trade_date(trade_date)
+    return service.get_history(source_day)
 
 
 @router.post("/approve", response_model=ApproveOut)
@@ -47,13 +51,5 @@ def approve(
     service: Annotated[AllocationReportService, Depends(_get_service)],
     user: Annotated[User, Depends(require_action(Action.ALLOCATION_REPORT_APPROVE))],
 ) -> object:
-    row = service.approve(body.tradeDate, body.draftDigest, user)
+    row = service.approve(body.draft, user)
     return ApproveOut(sequence=row.sequence, reportId=row.report_id, tradeDate=row.trade_date.isoformat())
-
-
-@router.get("/snapshots", response_model=SnapshotListOut)
-def list_snapshots(
-    service: Annotated[AllocationReportService, Depends(_get_service)],
-    _: Annotated[User, Depends(require_action(Action.ALLOCATION_REPORT_VIEW))],
-) -> object:
-    return service.list_snapshots()

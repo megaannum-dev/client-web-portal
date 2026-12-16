@@ -29,22 +29,34 @@ const DOW = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
 
 export function DateControl({
   dateLabel,
+  selectedDate,
   markedDates,
   markedLabel = "Has data",
   disableWeekends = true,
+  disabledDates,
+  disabledLegend,
+  timeZone,
   onPickDate,
   onPickRange,
   onClear,
   triggerClassName,
 }: {
   dateLabel: string;
+  selectedDate?: string;
   markedDates: Set<string>;
   /** Legend text for the "has data" dot. Defaults to MOBO's wording. */
   markedLabel?: string;
   /** MOBO disables weekends as well as future days; other callers can opt out. */
   disableWeekends?: boolean;
+  /** Additional ISO YYYY-MM-DD dates to disable (e.g. US market holidays). */
+  disabledDates?: Set<string>;
+  /** Overrides the default greyed-day legend text when provided; pass "" to hide it. */
+  disabledLegend?: string;
+  /** IANA timezone (e.g. "Asia/Hong_Kong") used to evaluate "today" and initial month view. */
+  timeZone?: string;
   onPickDate: (d: string) => void;
-  onPickRange: (from: string, to: string) => void;
+  /** When omitted, range selection is disabled and "Select range" is hidden. */
+  onPickRange?: (from: string, to: string) => void;
   /** When provided, renders a "Clear" link that resets the picker to no selection. */
   onClear?: () => void;
   /** Plain trigger with these classes instead of the secondary Button (to match a toolbar's inputs). */
@@ -53,8 +65,9 @@ export function DateControl({
   const [open, setOpen] = useState(false);
   const [isRange, setIsRange] = useState(false);
   const now = new Date();
-  const [viewYear, setViewYear] = useState(now.getFullYear());
-  const [viewMonth, setViewMonth] = useState(now.getMonth());
+  const today = timeZone ? now.toLocaleDateString("en-CA", { timeZone }) : _dk(now);
+  const [viewYear, setViewYear] = useState(() => Number(today.slice(0, 4)));
+  const [viewMonth, setViewMonth] = useState(() => Number(today.slice(5, 7)) - 1);
   const [rangeStart, setRangeStart] = useState<Date | null>(null);
   const [rangeEnd, setRangeEnd] = useState<Date | null>(null);
   const [hover, setHover] = useState<Date | null>(null);
@@ -69,8 +82,6 @@ export function DateControl({
     document.addEventListener("mousedown", handler);
     return () => document.removeEventListener("mousedown", handler);
   }, [open]);
-
-  const today = _dk(now);
 
   // build grid for current month view
   const firstOfMonth = new Date(viewYear, viewMonth, 1);
@@ -111,7 +122,7 @@ export function DateControl({
   }, [isRange, rangeStart, rangeEnd, onPickDate]);
 
   const applyRange = () => {
-    if (rangeStart && rangeEnd) {
+    if (rangeStart && rangeEnd && onPickRange) {
       onPickRange(_dk(rangeStart), _dk(rangeEnd));
       setOpen(false);
     }
@@ -144,29 +155,33 @@ export function DateControl({
       {open && (
         <div className="absolute right-0 top-[calc(100%+6px)] z-20 w-[296px] rounded-md border border-outline-variant bg-white p-3 shadow-overlay">
           {/* range toggle + clear */}
-          <div className="mb-2.5 flex items-center justify-between">
-            <label className="flex cursor-pointer items-center gap-2 text-[12.5px] font-semibold text-on-surface">
-              <span
-                className={[
-                  "flex h-[18px] w-[18px] items-center justify-center rounded border",
-                  isRange ? "border-primary bg-primary" : "border-outline-variant bg-white",
-                ].join(" ")}
-                onClick={() => { setIsRange((v) => !v); setRangeStart(null); setRangeEnd(null); }}
-              >
-                {isRange && <Check size={12} strokeWidth={2.5} className="text-white" />}
-              </span>
-              Select range
-            </label>
-            {onClear && (
-              <button
-                type="button"
-                onClick={handleClear}
-                className="text-[12px] font-semibold text-primary hover:underline"
-              >
-                Clear
-              </button>
-            )}
-          </div>
+          {(onPickRange || onClear) && (
+            <div className="mb-2.5 flex items-center justify-between">
+              {onPickRange && (
+                <label className="flex cursor-pointer items-center gap-2 text-[12.5px] font-semibold text-on-surface">
+                  <span
+                    className={[
+                      "flex h-[18px] w-[18px] items-center justify-center rounded border",
+                      isRange ? "border-primary bg-primary" : "border-outline-variant bg-white",
+                    ].join(" ")}
+                    onClick={() => { setIsRange((v) => !v); setRangeStart(null); setRangeEnd(null); }}
+                  >
+                    {isRange && <Check size={12} strokeWidth={2.5} className="text-white" />}
+                  </span>
+                  Select range
+                </label>
+              )}
+              {onClear && (
+                <button
+                  type="button"
+                  onClick={handleClear}
+                  className="ml-auto text-[12px] font-semibold text-primary hover:underline"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+          )}
 
           {/* month nav */}
           <div className="mb-1.5 flex items-center justify-between">
@@ -192,8 +207,9 @@ export function DateControl({
               const dow = cell.getDay();
               const isWeekend = dow === 0 || dow === 6;
               const isFuture = key > today;
-              const disabled = (disableWeekends && isWeekend) || isFuture;
+              const disabled = (disableWeekends && isWeekend) || isFuture || (disabledDates?.has(key) ?? false);
               const hasData = markedDates.has(key);
+              const isPicked = !isRange && selectedDate === key;
               const isStart = isRange && _sameDay(cell, sortedStart);
               const isEnd = isRange && _sameDay(cell, sortedEnd);
               const inRng = isRange && sortedStart && sortedEnd && _inRange(cell, sortedStart, sortedEnd) && !isStart && !isEnd;
@@ -209,7 +225,7 @@ export function DateControl({
                   className={[
                     "relative flex h-[34px] flex-col items-center justify-center rounded text-[12.5px] font-semibold transition-colors",
                     disabled ? "cursor-default text-on-surface opacity-[0.45]"
-                      : (isStart || isEnd) ? "bg-primary text-white"
+                      : (isPicked || isStart || isEnd) ? "bg-primary text-white"
                       : inRng ? "bg-primary-fixed text-primary"
                       : "text-on-surface hover:bg-surface-container",
                   ].join(" ")}
@@ -218,7 +234,7 @@ export function DateControl({
                   {hasData && (
                     <span className={[
                       "absolute bottom-[3px] h-1 w-1 rounded-full",
-                      (isStart || isEnd) ? "bg-white" : "bg-primary-container",
+                      (isPicked || isStart || isEnd) ? "bg-white" : "bg-primary-container",
                     ].join(" ")} />
                   )}
                 </button>
@@ -227,14 +243,18 @@ export function DateControl({
           </div>
 
           {/* legend */}
-          <div className="mt-2 flex items-center gap-4 text-[10.5px] text-secondary">
-            {markedDates.size > 0 && (
-              <span className="flex items-center gap-1">
-                <span className="h-1 w-1 rounded-full bg-primary-container" /> {markedLabel}
-              </span>
-            )}
-            <span>{disableWeekends ? "Greyed = weekend / future" : "Greyed = future"}</span>
-          </div>
+          {(markedDates.size > 0 || disabledLegend !== "") && (
+            <div className="mt-2 flex items-center gap-4 text-[10.5px] text-secondary">
+              {markedDates.size > 0 && (
+                <span className="flex items-center gap-1">
+                  <span className="h-1 w-1 rounded-full bg-primary-container" /> {markedLabel}
+                </span>
+              )}
+              {disabledLegend !== "" && (
+                <span>{disabledLegend ?? (disableWeekends ? "Greyed = weekend / future" : "Greyed = future")}</span>
+              )}
+            </div>
+          )}
 
           {/* range footer */}
           {isRange && (

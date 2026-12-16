@@ -124,7 +124,7 @@ export default function SopDocumentsPage() {
       <div className="px-16 py-8">
         <div className="mx-auto">
           <PageHeader
-            title="SOP Documents"
+            title="SOP Libraries"
             subtitle="Standard operating procedures by cadence, with full version history."
             actions={
               canWrite ? (

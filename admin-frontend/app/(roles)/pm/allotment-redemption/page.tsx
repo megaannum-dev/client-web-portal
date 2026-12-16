@@ -36,7 +36,7 @@ export default function AllotmentRedemptionPage() {
     <div className="relative -mx-16 -my-8 min-h-[calc(100vh_-_64px)]">
       <div className="px-16 py-8">
         <PageHeader
-          title="Allotment & Redemption"
+          title="Client Allotment & Redemption"
           subtitle="Review allotment notifications · approve or reject redemption requests"
           actions={
             <>

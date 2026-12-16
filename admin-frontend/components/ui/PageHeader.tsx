@@ -8,7 +8,7 @@ interface PageHeaderProps {
 
 export function PageHeader({ title, subtitle, actions }: PageHeaderProps) {
   return (
-    <div className="flex flex-wrap items-end justify-between gap-4">
+    <div className="flex flex-wrap items-end justify-between gap-4 mb-6">
       <div>
         <h1 className="text-headline-xl font-bold tracking-tight text-on-surface">{title}</h1>
         {subtitle && <p className="mt-1 text-body-lg text-secondary">{subtitle}</p>}
