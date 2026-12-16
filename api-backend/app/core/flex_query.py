@@ -16,10 +16,15 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import socket
 import time
+import xml.etree.ElementTree as ET
 from datetime import date, datetime
 from functools import lru_cache
 from typing import Iterator, NamedTuple, Protocol
+from urllib.error import URLError
+from urllib.parse import urlparse, urlunparse
+from urllib.request import urlopen
 from zoneinfo import ZoneInfo
 
 from app.core import flex_import
@@ -203,6 +208,88 @@ def _flex_date_range(day: date | None) -> Iterator[None]:
             os.environ[key] = previous
 
 
+_DEPRECATED_FLEX_HOSTS = frozenset({"gdcdyn.interactivebrokers.com"})
+
+
+def _rewrite_url_host(url: str, target_netloc: str) -> str:
+    """Return ``url`` with its netloc replaced by ``target_netloc``."""
+    parsed = urlparse(url)
+    if not target_netloc or parsed.netloc == target_netloc:
+        return url
+    return urlunparse(parsed._replace(netloc=target_netloc))
+
+
+def _download_with_host_fallback(report: object, token: str, query_id: str) -> None:
+    """Two-step IB Flex download that handles deprecated/unresolvable ``<Url>`` hosts.
+
+    IB's ``SendRequest`` on ``ndcdyn.interactivebrokers.com`` still returns
+    ``<Url>https://gdcdyn.interactivebrokers.com/AccountManagement/FlexWebService/GetStatement</Url>``
+    in its XML response, which fails DNS resolution (``socket.gaierror``) when
+    ``ib_async.FlexReport.download`` calls ``urlopen`` verbatim. Rewriting the
+    host to match the working ``SendRequest`` host (and falling back to it on
+    DNS errors for any other host) retrieves the statement reliably.
+    """
+    from ib_async.flexreport import FlexError
+
+    send_base = report.get_url()  # type: ignore[attr-defined]
+    send_host = urlparse(send_base).netloc
+    send_url = f"{send_base}t={token}&q={query_id}&v=3"
+
+    resp = urlopen(send_url)
+    root = ET.fromstring(resp.read())
+    status_el = root.find("Status")
+    if status_el is not None and status_el.text == "Success":
+        ref_el = root.find("ReferenceCode")
+        url_el = root.find("Url")
+        if ref_el is None or not ref_el.text or url_el is None or not url_el.text:
+            raise FlexError("SendRequest succeeded but ReferenceCode/Url is missing")
+        code = ref_el.text
+        get_base = url_el.text
+        logger.info("IB Flex statement is being prepared (ref=%s)...", code)
+    else:
+        err_code = root.findtext("ErrorCode") or ""
+        err_msg = root.findtext("ErrorMessage") or ""
+        raise FlexError(f"{err_code}: {err_msg}")
+
+    fallback_base = _rewrite_url_host(get_base, send_host)
+    if urlparse(get_base).netloc.lower() in _DEPRECATED_FLEX_HOSTS and fallback_base != get_base:
+        logger.info(
+            "IB Flex GetStatement host %s is deprecated; using %s",
+            urlparse(get_base).netloc,
+            send_host,
+        )
+        get_base = fallback_base
+
+    while True:
+        time.sleep(1)
+        get_url = f"{get_base}?q={code}&t={token}&v=3"
+        try:
+            resp = urlopen(get_url)
+        except URLError as exc:
+            if isinstance(exc.reason, socket.gaierror) and get_base != fallback_base:
+                logger.warning(
+                    "IB Flex GetStatement host %s failed DNS lookup; falling back to %s",
+                    urlparse(get_base).netloc,
+                    send_host,
+                )
+                get_base = fallback_base
+                resp = urlopen(f"{get_base}?q={code}&t={token}&v=3")
+            else:
+                raise
+        data = resp.read()
+        stmt_root = ET.fromstring(data)
+        if len(stmt_root) and stmt_root[0].tag == "code":
+            msg = stmt_root[0].text
+            if msg and msg.startswith("Statement generation in progress"):
+                logger.info("IB Flex statement still generating...")
+                continue
+            raise FlexError(msg)
+        report.data = data  # type: ignore[attr-defined]
+        report.root = stmt_root  # type: ignore[attr-defined]
+        break
+    logger.info("IB Flex statement retrieved.")
+
+
 # ponytail: bucket-keyed lru_cache is the whole cache; upgrade to real TTL/LRU
 # eviction if this ever grows past a handful of (token, query, day, bucket) keys.
 @lru_cache(maxsize=32)
@@ -210,6 +297,10 @@ def _download_flex_report(  # type: ignore[no-untyped-def]
     flex_report_cls: type, token: str, query_id: str, day: date | None, _bucket: int
 ):
     with _flex_date_range(day):
+        if hasattr(flex_report_cls, "download") and hasattr(flex_report_cls, "get_url"):
+            report = flex_report_cls()
+            _download_with_host_fallback(report, token, query_id)
+            return report
         return flex_report_cls(token, query_id)
 
 
