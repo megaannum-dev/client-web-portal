@@ -23,7 +23,7 @@ from app.core.scheduler import IntervalTask
 
 logger = logging.getLogger(__name__)
 
-TICK_SECONDS = 60  # once a day
+TICK_SECONDS = 86_400  # once a day
 # Auto-open fires when (last day of month - N) is reached. Default N=9 → e.g.
 # opens July 22 for a 31-day July. Override with PC_PERIOD_OPEN_DAYS_BEFORE_END.
 _OPEN_DAYS_BEFORE_END = max(0, int(os.getenv("PC_PERIOD_OPEN_DAYS_BEFORE_END", "9")))
