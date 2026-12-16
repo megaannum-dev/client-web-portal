@@ -36,10 +36,14 @@ export default function AllocationMatrixPage() {
 
   // Closes the modal only on success; on failure the modal stays open and shows the error (D23).
   const handleConfirm = async (): Promise<{ success: boolean; error?: string }> => {
-    const openPeriodId = data?.periods.find((p) => p.status === "open")?.id;
-    if (!openPeriodId) return { success: false, error: "There is no open allocation period to confirm." };
-    const r = await confirmPeriod(openPeriodId);
-    if (r.success) { setConfirmModal(false); setJustConfirmed(true); }
+    const openPeriodObj = data?.periods.find((p) => p.status === "open");
+    if (!openPeriodObj?.id) return { success: false, error: "There is no open allocation period to confirm." };
+    const r = await confirmPeriod(openPeriodObj.id);
+    if (r.success) {
+      setPeriodLabel(openPeriodObj.label);
+      setConfirmModal(false);
+      setJustConfirmed(true);
+    }
     return r;
   };
 
