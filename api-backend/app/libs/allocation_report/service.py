@@ -230,6 +230,7 @@ class AllocationReportService:
             ]
             if not ibs:
                 continue
+            split = split_capital(sub.multiplier * model.model_size, ibs, model.model_size)
             for ib, capital in split.items():
                 state, change, cash_date = self._state(
                     events[(sub.user_id, sub.model_id)], ib, trade_date, prev_accounts

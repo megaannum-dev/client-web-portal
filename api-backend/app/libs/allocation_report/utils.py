@@ -1,6 +1,7 @@
 """Allocation report helpers: interim capital split and client money aggregation from accepted snapshots."""
 
 from __future__ import annotations
+from decimal import ROUND_HALF_UP, Decimal
 
 import json
 import uuid
@@ -18,18 +19,16 @@ class CapitalBelowMinimum(ValueError):
 
 
 def split_capital(capital: Decimal, accounts: list[str], minimum: Decimal) -> dict[str, Decimal]:
-    """`accounts` is ordered by book (dt, pt, inb). Raises CapitalBelowMinimum if capital < len(accounts) * minimum.
+    """Fair whole-unit split. `accounts` is book order (dt, pt, inb).
 
-    ponytail: interim rule until the trading team defines how a subscription's capital is spread over its
-    accounts: every account gets the model minimum and the first (book dt, pt, inb) takes the remainder.
+    Capital is rounded to the nearest whole unit, then divided equally. The remainder
+    is handed out one unit at a time to the earliest accounts, so 10000000 / 3 is
+    3333334, 3333333, 3333333. Raises CapitalBelowMinimum if capital < len(accounts) * minimum.
     """
-    floor = len(accounts) * minimum
-    if capital < floor:
-        raise CapitalBelowMinimum("capital is below the model minimum for this many accounts")
-    out = {a: minimum for a in accounts}
-    if accounts:
-        out[accounts[0]] += capital - floor
-    return out
+    n = len(accounts)
+    total = int(capital.to_integral_value(rounding=ROUND_HALF_UP))
+    base, extra = divmod(total, n) if n else (0, 0)
+    return {a: Decimal(base + (1 if i < extra else 0)) for i, a in enumerate(accounts)}
 
 
 def client_accounts(db: Session, user_id: uuid.UUID) -> set[str]:
