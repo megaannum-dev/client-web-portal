@@ -23,8 +23,12 @@ from app.core.signing import SigningUnavailable, active_key_id, ensure_key, new_
 from app.libs.access.router import router as access_router
 from app.libs.access.scheduler import start_scheduler as start_override_expiry_scheduler
 from app.libs.allocation_matrix.router import router as allocation_matrix_router
-from app.libs.allocation_report.router import router as allocation_report_router
 from app.libs.allocation_matrix.scheduler import start_scheduler
+from app.libs.allocation_report.router import router as allocation_report_router
+from app.libs.allocation_report.scheduler import (
+    ALLOCATION_SCHEDULER_TZ,
+    start_scheduler as start_allocation_scheduler,
+)
 from app.libs.auth.router import router as auth_router
 from app.libs.chat.router import router as chat_router
 from app.libs.client_portal.router import router as client_portal_router
@@ -53,7 +57,8 @@ logger = logging.getLogger(__name__)
 async def lifespan(_: FastAPI):  # type: ignore[type-arg]
     settings = get_settings()
     logger.info(
-        "PTA trigger timezone %s, IB before market %s, IB after market %s",
+        "Allocation trigger timezone %s, PTA trigger timezone %s, IB before market %s, IB after market %s",
+        ALLOCATION_SCHEDULER_TZ,
         PTA_SCHEDULER_TZ,
         settings.ib_before_market.strftime("%H:%M"),
         settings.ib_after_market.strftime("%H:%M"),
@@ -79,12 +84,14 @@ async def lifespan(_: FastAPI):  # type: ignore[type-arg]
     logger.info("Database migrations are applied before application startup.")
     # Each start_* builds an app.core.scheduler.IntervalTask and attaches it.
     scheduler_task = start_scheduler()
+    allocation_scheduler_task = start_allocation_scheduler()
     pta_scheduler_task = start_pta_scheduler()
     onboarding_scheduler_task = start_onboarding_scheduler()
     override_expiry_scheduler_task = start_override_expiry_scheduler()
     yield
     for task in (
         scheduler_task,
+        allocation_scheduler_task,
         pta_scheduler_task,
         onboarding_scheduler_task,
         override_expiry_scheduler_task,

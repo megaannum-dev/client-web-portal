@@ -9,11 +9,46 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+import os
 from collections.abc import Callable
+from datetime import date, timedelta
 
 logger = logging.getLogger(__name__)
 
 Work = Callable[[], object]
+
+
+def env_bool(name: str, default: bool) -> bool:
+    """Read a boolean environment variable with a fallback default."""
+    return os.getenv(name, str(default)).strip().lower() in ("1", "true", "yes")
+
+
+def ingest_days(
+    today: date,
+    failed: set[date] = frozenset(),
+    archived: Callable[[], list[date]] | None = None,
+) -> list[date]:
+    """Weekdays with no archived statement, from the newest archived date
+    (exclusive) through `today`, oldest first -- plus `today` itself
+    unconditionally, plus any `failed` dates within 365 days missing from
+    the archive.
+    """
+    if archived is None:  # default: the trade-confirm archive; activity passes its own lister
+        from app.core.ib_ingest import archived_days as archived
+
+    days = archived()  # [] on a fresh install -- max([]) would raise
+    start = max(days) if days else today
+    have = set(days)
+
+    gap: list[date] = []
+    d = start + timedelta(days=1)
+    while d < today:
+        if d.weekday() < 5 and d not in have:  # Mon-Fri
+            gap.append(d)
+        d += timedelta(days=1)
+    horizon = today - timedelta(days=365)
+    gap += (d for d in failed if d not in have and horizon <= d < today)
+    return sorted({*gap, today})
 
 
 class IntervalTask:

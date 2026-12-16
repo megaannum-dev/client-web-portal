@@ -44,8 +44,9 @@ export function useAllocation(period?: string): UseAllocationResult {
     // Confirmed (non-open) periods: once cached their ETag never changes.
     // Skip the network round-trip entirely.
     if (cached) {
+      const targetLabel = p ?? (cached.view.openPeriod || cached.view.periods[0]?.label);
       const periodStatus = cached.view.periods.find(
-        (per) => per.label === (p ?? cached.view.openPeriod),
+        (per) => per.label === targetLabel,
       )?.status;
       if (periodStatus === "confirmed") {
         setData(cached.view);
@@ -98,16 +99,18 @@ export function useAllocation(period?: string): UseAllocationResult {
     };
   }, [doFetch]);
 
-  // Confirm the given period, then invalidate its cache entry and refetch
-  // whichever period is currently being viewed (confirming can also affect
-  // the derived "open" period, so we re-pull from the currently-viewed ref).
+  // Confirm the given period, invalidate stale open/label cache entries, and
+  // reload the confirmed snapshot so the view immediately reflects frozen data.
   const doConfirm = useCallback(
     async (periodId: string) => {
       try {
         const result = await confirmPeriodAction(periodId);
         if (result.success) {
+          const confirmedLabel = result.data.label;
+          cache.delete("__open__");
           cache.delete(cacheKey(periodRef.current));
-          doFetch(periodRef.current);
+          if (confirmedLabel) cache.delete(cacheKey(confirmedLabel));
+          await doFetch(confirmedLabel || periodRef.current);
         }
         return { success: result.success, error: result.success ? undefined : result.error };
       } catch (err) {

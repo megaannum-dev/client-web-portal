@@ -2,10 +2,10 @@
 
 Env-gated weekday auto-run. The loop is app.core.scheduler.IntervalTask.
 The task starts when any ingest or document gate is on. Each step checks its
-own flag: trade-confirm ingest, activity ingest, the post-trade allocation
-document, then ib_difference. A non-trade date in America/New_York (weekend
-or us_holiday.json) never fires. This scheduler is the only trigger of the
-daily post_trade_allocation document (the manual run route was removed).
+own flag: trade-confirm ingest, the post-trade allocation document, then
+ib_difference. A non-trade date in America/New_York (weekend or us_holiday.json)
+never fires. This scheduler is the only trigger of the daily
+post_trade_allocation document (the manual run route was removed).
 """
 
 from __future__ import annotations
@@ -17,20 +17,14 @@ from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from app.core.crm_contract import US_HOLIDAYS
-from app.core.scheduler import IntervalTask
+from app.core.scheduler import IntervalTask, env_bool as _env_bool, ingest_days as _ingest_days
 
 logger = logging.getLogger(__name__)
 
 _TICK_SECONDS = 60  # check every minute for the target HH:MM
 
-
-def _env_bool(name: str, default: bool) -> bool:
-    return os.getenv(name, str(default)).strip().lower() in ("1", "true", "yes")
-
-
 PTA_SCHEDULER_ENABLED = _env_bool("PTA_SCHEDULER_ENABLED", True)
 IB_INGEST_ENABLED = _env_bool("IB_INGEST_ENABLED", True)
-ALLOCATION_INGEST_ENABLED = _env_bool("ALLOCATION_INGEST_ENABLED", True)  # Activity Flex archive
 IB_DIFFERENCE_ENABLED = _env_bool("IB_DIFFERENCE_ENABLED", True)  # ib_difference rows after the PTA run
 PTA_SCHEDULER_TIME = os.getenv("PTA_SCHEDULER_TIME", "18:00")
 PTA_SCHEDULER_TZ = os.getenv("PTA_SCHEDULER_TZ", "America/New_York")
@@ -77,52 +71,6 @@ def _should_fire(now: datetime, fired_today: str | None) -> bool:
     if today_token not in PTA_SCHEDULER_DAYS or fired_today == today_str:
         return False
     return (now.hour, now.minute) >= (_TARGET_H, _TARGET_M)
-
-
-def _ingest_days(today: date, failed: set[date] = frozenset(), archived=None) -> list[date]:  # type: ignore[no-untyped-def]
-    """Weekdays with no archived statement, from the newest archived date
-    (exclusive) through `today`, oldest first -- plus `today` itself
-    unconditionally, so an amended statement overwrites the archived file
-    (`save_at` is `os.replace`: atomic and idempotent). Weekends are never
-    gap-filled (D2: expected sessions are weekdays only).
-
-    Replaces the old fixed 3-day window. That window covered three
-    overlapping cases; a gap fill turns out to subsume it: (a) a missed
-    tick/restart and (b) a transient IB 5xx are both better served by
-    gap-filling, which has no 3-day horizon -- a gap however old is still
-    picked up. (c) IB amending confirms overnight was never actually
-    served by re-ingesting a day already on disk: `flex_import.load`
-    dedups, so a stale pre-amendment row survives a re-ingest regardless.
-    The only real benefit of revisiting an already-archived day is
-    refreshing the archived XML itself, which the unconditional `today`
-    re-fetch below preserves.
-
-    `failed` (trading days with no PTA document yet) are added too, however
-    old, when their statement file is missing: with no file the generator had
-    nothing to build from, so fetching it is what lets the run that follows
-    succeed. A day that already has a file needs no fetch -- the run retries
-    it by itself. Days older than 365 days are skipped: IB Flex cannot serve
-    them.
-    """
-    if archived is None:  # default: the trade-confirm archive; activity passes its own lister
-        from app.core.ib_ingest import archived_days as archived
-
-    days = archived()  # [] on a fresh install -- max([]) would raise
-    start = max(days) if days else today
-    have = set(days)
-
-    gap: list[date] = []
-    d = start + timedelta(days=1)
-    while d < today:
-        if d.weekday() < 5 and d not in have:  # Mon-Fri
-            gap.append(d)
-        d += timedelta(days=1)
-    # ponytail: 365 days is IB Flex's lookback as we understand it (unverified); older FAILED dates
-    # would just fail the download every night. Make it a setting if IB's
-    # limit ever changes.
-    horizon = today - timedelta(days=365)
-    gap += (d for d in failed if d not in have and horizon <= d < today)
-    return sorted({*gap, today})
 
 
 _ET = ZoneInfo("America/New_York")
@@ -180,45 +128,6 @@ async def _ingest_window(today: date) -> None:
             logger.exception("PTA scheduler: unexpected error ingesting %s", day)
 
 
-async def _ingest_activity_window(today: date) -> None:
-    """Archive the daily Activity Flex statement for every gap day, same
-    per-day isolation as `_ingest_window`. A failed day leaves no file, so
-    the next session's gap fill retries it."""
-    from app.core.flex_activity import (
-        ActivityParseError,
-        archived_activity_days,
-        ingest_activity_day,
-    )
-    from app.core.crm_contract import US_HOLIDAYS
-    from app.core.flex_query import FlexUnavailable
-    from app.core.ib_ingest import IngestFailed, MarketStillOpen
-
-    # Backstop, like _missing_document_days for trade-confirm: a day that failed
-    # while a LATER day succeeded sits behind the newest archived day, where the
-    # gap fill never looks. Every weekday since the first archived day with no
-    # file is handed in as `failed`, so it is retried each session until it lands.
-    have = archived_activity_days()
-    missing: set[date] = set()
-    if have:
-        d = min(have)
-        while d < today:
-            if d.weekday() < 5 and d not in US_HOLIDAYS and d not in have:
-                missing.add(d)
-            d += timedelta(days=1)
-
-    for day in _ingest_days(today, missing, archived=archived_activity_days):
-        try:
-            await asyncio.to_thread(ingest_activity_day, day)
-        except MarketStillOpen:
-            logger.info("PTA scheduler: %s activity not ingested — market still open", day)
-        except FlexUnavailable:
-            logger.warning("PTA scheduler: IB activity Flex unavailable for %s", day, exc_info=True)
-        except (IngestFailed, ActivityParseError):
-            logger.error("PTA scheduler: activity ingest failed for %s", day, exc_info=True)
-        except Exception:
-            logger.exception("PTA scheduler: unexpected error ingesting activity %s", day)
-
-
 def _missing_document_days() -> set[date]:
     """Trading days after the earliest stored document and before today (NY)
     that have no document, within the 365-day horizon. No documents at all ->
@@ -255,11 +164,8 @@ def _missing_document_days() -> set[date]:
 async def _run_scheduled() -> None:
     # Ingest strictly before the document run opens its DB session, so the
     # run's REPEATABLE READ snapshot never opens in front of the ingest's commit.
-    tz = ZoneInfo(PTA_SCHEDULER_TZ)
     if IB_INGEST_ENABLED:
-        await _ingest_window(datetime.now(tz=tz).date())
-    if ALLOCATION_INGEST_ENABLED:
-        await _ingest_activity_window(datetime.now(tz=tz).date())
+        await _ingest_window(datetime.now(tz=_ET).date())
 
     if not PTA_SCHEDULER_ENABLED:
         logger.info("PTA scheduler: document run skipped (PTA_SCHEDULER_ENABLED=false)")
@@ -311,12 +217,7 @@ async def _run_differences() -> None:
 
 def _gates_open() -> bool:
     """True when any ingest or document gate would do work on a fire."""
-    return bool(
-        IB_INGEST_ENABLED
-        or ALLOCATION_INGEST_ENABLED
-        or PTA_SCHEDULER_ENABLED
-        or IB_DIFFERENCE_ENABLED
-    )
+    return bool(IB_INGEST_ENABLED or PTA_SCHEDULER_ENABLED or IB_DIFFERENCE_ENABLED)
 
 
 def make_task() -> IntervalTask:

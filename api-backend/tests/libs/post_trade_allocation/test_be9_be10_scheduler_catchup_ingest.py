@@ -25,10 +25,9 @@ from app.libs.post_trade_allocation import scheduler as sched
 _TZ = ZoneInfo("America/New_York")
 
 
-@pytest.fixture(autouse=True)
-def _no_activity_ingest(monkeypatch):
-    # These tests pin the trade-confirm flow; the activity pass has its own tests.
-    monkeypatch.setattr(sched, "ALLOCATION_INGEST_ENABLED", False)
+def test_pta_scheduler_does_not_host_activity_ingest():
+    assert not hasattr(sched, "ALLOCATION_INGEST_ENABLED")
+    assert not hasattr(sched, "_ingest_activity_window")
 
 
 def _at(y, m, d, hh, mm):

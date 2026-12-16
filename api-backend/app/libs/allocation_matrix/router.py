@@ -84,7 +84,9 @@ def get_allocation(
 ) -> object:
     """Return the allocation matrix.
 
-    * Without ``?period``: returns the open (derived) matrix with ETag.
+    * Without ``?period``: returns the open (derived) matrix with ETag when an
+      open period exists (or no periods exist yet); when no open period exists,
+      defaults to the latest confirmed period read from snapshots.
     * With ``?period=<label>``: finds the matching period; open → live derivation,
       confirmed → read from snapshots.
 
@@ -115,32 +117,39 @@ def get_allocation(
         matched = service.find_period_by_label(period)
         if matched is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, f"Period '{period}' not found")
+    elif open_period is None and all_periods:
+        # No open period exists: default to the latest period so the
+        # unparameterized route serves its frozen snapshot rather than live
+        # client_subscriptions.
+        matched = all_periods[0]
+    else:
+        matched = None
 
-        if matched.status == PeriodStatus.CONFIRMED:
-            # Units are frozen. Master account, books, and per-book client
-            # accounts are the current rows, so the cache key includes those
-            # watermarks. A reassign then misses and the past matrix updates.
-            pid_str = str(matched.id)
-            _, models_wm, _, accounts_wm = service.compute_etag_components()
-            fresh = (
-                f"{accounts_wm.max_updated_at}:{accounts_wm.count}|"
-                f"{models_wm.max_updated_at}:{models_wm.count}"
-            )
-            cache_key = f"{pid_str}|{fresh}"
-            cached = _cache.get_confirmed(cache_key)
-            if cached is None:
-                raw = service.derive_confirmed_matrix(matched.id)
-                _cache.put_confirmed(cache_key, raw)
-                cached = raw
-            view = AllocationViewOut.from_dict(
-                cached,
-                etag=pid_str,
-                periods=periods_out,
-                open_period_id=open_period_id,
-            )
-            response.headers["ETag"] = pid_str
-            return view
-        # Open period by label — fall through to live derivation below.
+    if matched is not None and matched.status == PeriodStatus.CONFIRMED:
+        # Units are frozen. Master account, books, and per-book client
+        # accounts are the current rows, so the cache key includes those
+        # watermarks. A reassign then misses and the past matrix updates.
+        pid_str = str(matched.id)
+        _, models_wm, _, accounts_wm = service.compute_etag_components()
+        fresh = (
+            f"{accounts_wm.max_updated_at}:{accounts_wm.count}|"
+            f"{models_wm.max_updated_at}:{models_wm.count}"
+        )
+        cache_key = f"{pid_str}|{fresh}"
+        cached = _cache.get_confirmed(cache_key)
+        if cached is None:
+            raw = service.derive_confirmed_matrix(matched.id)
+            _cache.put_confirmed(cache_key, raw)
+            cached = raw
+        view = AllocationViewOut.from_dict(
+            cached,
+            etag=pid_str,
+            periods=periods_out,
+            open_period_id=open_period_id,
+        )
+        response.headers["ETag"] = pid_str
+        return view
+    # Open period (explicit or default) — fall through to live derivation below.
 
     # --- Open matrix with ETag ---
     subs_wm, models_wm, clients_wm, accounts_wm = service.compute_etag_components()

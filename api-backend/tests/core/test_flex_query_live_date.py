@@ -85,3 +85,101 @@ def _stub_module(report_cls):
     mod = types.ModuleType("ib_async")
     mod.FlexReport = report_cls
     return mod
+
+
+def test_download_rewrites_deprecated_gdcdyn_host(monkeypatch) -> None:
+    """SendRequest on ndcdyn returning <Url>https://gdcdyn.../GetStatement rewrites to ndcdyn."""
+    import io
+    import types
+    from urllib.parse import urlparse
+
+    class StubFlexReport:
+        def __init__(self, token=None, query_id=None) -> None:
+            self.data = b""
+            self.root = None
+
+        def get_url(self) -> str:
+            return "https://ndcdyn.interactivebrokers.com/AccountManagement/FlexWebService/SendRequest?"
+
+        def download(self, token, query_id) -> None:
+            raise AssertionError("should use _download_with_host_fallback")
+
+    seen_urls: list[str] = []
+
+    def fake_urlopen(url: str):
+        seen_urls.append(url)
+        if "SendRequest" in url:
+            body = (
+                b"<FlexStatementResponse>"
+                b"<Status>Success</Status>"
+                b"<ReferenceCode>REF123</ReferenceCode>"
+                b"<Url>https://gdcdyn.interactivebrokers.com/AccountManagement/FlexWebService/GetStatement</Url>"
+                b"</FlexStatementResponse>"
+            )
+            return io.BytesIO(body)
+        return io.BytesIO(b"<FlexQueryResponse><FlexStatements/></FlexQueryResponse>")
+
+    monkeypatch.setattr(flex_query, "urlopen", fake_urlopen)
+    monkeypatch.setattr(flex_query.time, "sleep", lambda _s: None)
+    flex_mod = types.ModuleType("ib_async.flexreport")
+    flex_mod.FlexError = RuntimeError
+    monkeypatch.setitem(__import__("sys").modules, "ib_async.flexreport", flex_mod)
+
+    report = flex_query._download_flex_report.__wrapped__(StubFlexReport, "tok", "qid", None, 0)
+
+    assert len(seen_urls) == 2
+    assert urlparse(seen_urls[1]).netloc == "ndcdyn.interactivebrokers.com"
+    assert "GetStatement?q=REF123&t=tok&v=3" in seen_urls[1]
+    assert report.data == b"<FlexQueryResponse><FlexStatements/></FlexQueryResponse>"
+
+
+def test_download_falls_back_to_send_host_on_dns_error(monkeypatch) -> None:
+    """If IB returns another unresolvable GetStatement host, fall back to the SendRequest host."""
+    import io
+    import socket
+    import types
+    from urllib.error import URLError
+    from urllib.parse import urlparse
+
+    class StubFlexReport:
+        def __init__(self, token=None, query_id=None) -> None:
+            self.data = b""
+            self.root = None
+
+        def get_url(self) -> str:
+            return "https://ndcdyn.interactivebrokers.com/AccountManagement/FlexWebService/SendRequest?"
+
+        def download(self, token, query_id) -> None:
+            raise AssertionError("should use _download_with_host_fallback")
+
+    seen_urls: list[str] = []
+
+    def fake_urlopen(url: str):
+        seen_urls.append(url)
+        if "SendRequest" in url:
+            body = (
+                b"<FlexStatementResponse>"
+                b"<Status>Success</Status>"
+                b"<ReferenceCode>REF456</ReferenceCode>"
+                b"<Url>https://badhost.interactivebrokers.com/AccountManagement/FlexWebService/GetStatement</Url>"
+                b"</FlexStatementResponse>"
+            )
+            return io.BytesIO(body)
+        if urlparse(url).netloc == "badhost.interactivebrokers.com":
+            raise URLError(socket.gaierror(-2, "Name or service not known"))
+        return io.BytesIO(b"<FlexQueryResponse><FlexStatements/></FlexQueryResponse>")
+
+    monkeypatch.setattr(flex_query, "urlopen", fake_urlopen)
+    monkeypatch.setattr(flex_query.time, "sleep", lambda _s: None)
+    flex_mod = types.ModuleType("ib_async.flexreport")
+    flex_mod.FlexError = RuntimeError
+    monkeypatch.setitem(__import__("sys").modules, "ib_async.flexreport", flex_mod)
+
+    report = flex_query._download_flex_report.__wrapped__(StubFlexReport, "tok", "qid", None, 0)
+
+    assert [urlparse(u).netloc for u in seen_urls] == [
+        "ndcdyn.interactivebrokers.com",
+        "badhost.interactivebrokers.com",
+        "ndcdyn.interactivebrokers.com",
+    ]
+    assert report.data == b"<FlexQueryResponse><FlexStatements/></FlexQueryResponse>"
