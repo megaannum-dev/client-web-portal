@@ -42,7 +42,6 @@ class ActivityParseError(ValueError):
 @dataclass(frozen=True)
 class ActivityAccount:
     ib_account: str
-    date_opened: date
     ending_value: Decimal
 
 
@@ -120,12 +119,10 @@ def parse(source: bytes | object) -> ActivityFacts:
         if account in seen:
             raise ActivityParseError("duplicate client account")
         seen.add(account)
-        info = _one_child(st, "AccountInformation", account)
         nav = _one_child(st, "ChangeInNAV", account)
         accounts.append(
             ActivityAccount(
                 ib_account=account,
-                date_opened=_date(info.attrib.get("dateOpened"), f"{account}.dateOpened"),
                 ending_value=_decimal(nav.attrib.get("endingValue"), f"{account}.endingValue"),
             )
         )
