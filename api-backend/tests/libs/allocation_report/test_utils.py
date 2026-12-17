@@ -18,7 +18,6 @@ import app.libs.allocation_report as allocation_report_pkg
 from app.core.database import Base
 from app.libs.allocation_report.repository import ACCEPTED_PC_STATUSES, AllocationReportRepository
 from app.libs.allocation_report.utils import (
-    CapitalBelowMinimum,
     client_accounts,
     latest_doc,
     split_capital,
@@ -47,23 +46,36 @@ def session():
 
 
 # ---------------------------------------------------------------------------
-# 1. split_capital & CapitalBelowMinimum
+# 1. split_capital (even split, remainder on last account(s))
 # ---------------------------------------------------------------------------
 
 
 def test_split_capital_single_account_gets_everything():
-    assert split_capital(Decimal("750000"), ["U1"], MIN) == {"U1": Decimal("750000")}
+    assert split_capital(Decimal("750000"), ["U1"]) == {"U1": Decimal("750000")}
 
 
-def test_split_capital_minimum_each_and_remainder_on_first():
-    out = split_capital(Decimal("2000000"), ["U1", "U2", "U3"], MIN)
-    assert out == {"U1": Decimal("1000000"), "U2": MIN, "U3": MIN}
+def test_split_capital_even_with_remainder_on_last():
+    out = split_capital(Decimal("100000"), ["U1", "U2", "U3"])
+    assert out == {
+        "U1": Decimal("33333"),
+        "U2": Decimal("33333"),
+        "U3": Decimal("33334"),
+    }
+    assert sum(out.values()) == Decimal("100000")
+
+
+def test_split_capital_remainder_two_on_last_two():
+    out = split_capital(Decimal("2000000"), ["U1", "U2", "U3"])
+    assert out == {
+        "U1": Decimal("666666"),
+        "U2": Decimal("666667"),
+        "U3": Decimal("666667"),
+    }
     assert sum(out.values()) == Decimal("2000000")
 
 
-def test_split_capital_too_little_raises():
-    with pytest.raises(CapitalBelowMinimum):
-        split_capital(Decimal("999999"), ["U1", "U2"], MIN)
+def test_split_capital_empty_accounts():
+    assert split_capital(Decimal("100000"), []) == {}
 
 
 # ---------------------------------------------------------------------------
