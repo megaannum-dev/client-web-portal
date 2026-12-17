@@ -389,6 +389,10 @@ class AllocationModelSnapshot(Base):
     )
     multiplier: Mapped[Decimal] = mapped_column(Numeric(28, 10), nullable=False)
     ib_account: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # Per-book whole-dollar USD split frozen at confirm time, e.g.
+    # {"dt": 33333, "pt": 33333, "inb": 33334}. NULL for legacy snapshots
+    # (which fall back to default even split).
+    book_capital: Mapped[dict[str, int] | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
