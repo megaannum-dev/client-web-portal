@@ -48,6 +48,7 @@ class PeriodLiteOut(BaseModel):
 
 class PeriodStatusUpdate(BaseModel):
     status: PeriodStatus
+    distributions: dict[str, dict[BookCode, int]] | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -65,6 +66,7 @@ class AllocationBookAccountOut(BaseModel):
 
     book: BookCode
     account: str | None
+    capital: int = 0
 
 
 class AllocationCellOut(BaseModel):
@@ -78,6 +80,7 @@ class AllocationCellOut(BaseModel):
     units: float
     fund: float  # precomputed units × model_size (BE-5)
     accounts: list[AllocationBookAccountOut]
+    mismatch: bool = False
 
 
 class AllocationClientOut(BaseModel):
@@ -130,6 +133,7 @@ class AllocationViewOut(BaseModel):
                 units=cell["units"],
                 fund=cell["fund"],
                 accounts=cell.get("accounts") or [],
+                mismatch=cell.get("mismatch", False),
             )
             for key, cell in d["cells"].items()
         }

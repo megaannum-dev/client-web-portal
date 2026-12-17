@@ -5,8 +5,11 @@ AllocationRepository and MatrixReadRepository. Pure DB access, no business logic
 
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import datetime
+from decimal import Decimal
+from typing import Any
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -21,6 +24,43 @@ from app.models.pm import (
 
 # Exported alias — allocation_matrix code uses AllocationCellRow throughout.
 AllocationCellRow = _SubscriptionCell
+
+
+def parse_book_capital(raw: Any) -> dict[str, int] | None:
+    """Parse stored JSON book_capital into {book: whole_dollar_int}, or None."""
+    if raw is None:
+        return None
+    if isinstance(raw, (bytes, bytearray)):
+        try:
+            raw = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            return None
+    if isinstance(raw, str):
+        stripped = raw.strip()
+        if not stripped:
+            return None
+        try:
+            raw = json.loads(stripped)
+        except json.JSONDecodeError:
+            return None
+    if not isinstance(raw, dict):
+        return None
+    parsed: dict[str, int] = {}
+    for k, v in raw.items():
+        if isinstance(v, bool):
+            return None
+        if isinstance(v, int):
+            parsed[str(k).strip().lower()] = v
+        elif isinstance(v, (float, Decimal)) and v == int(v):
+            parsed[str(k).strip().lower()] = int(v)
+        elif isinstance(v, str):
+            try:
+                parsed[str(k).strip().lower()] = int(v.strip())
+            except ValueError:
+                return None
+        else:
+            return None
+    return parsed
 
 
 # ---------------------------------------------------------------------------
@@ -86,6 +126,7 @@ class AllocationRepository:
                 model_id=row["model_id"],
                 multiplier=row["multiplier"],
                 ib_account=row.get("ib_account"),
+                book_capital=row.get("book_capital"),
             )
             for row in rows
         ]
@@ -132,6 +173,38 @@ class AllocationRepository:
             .filter(AllocationPeriodModel.period_id == period_id)
             .all()
         )
+
+    def get_latest_confirmed_period(self) -> AllocationPeriod | None:
+        return (
+            self.db.query(AllocationPeriod)
+            .filter(AllocationPeriod.status == PeriodStatus.CONFIRMED)
+            .order_by(
+                AllocationPeriod.confirmed_at.desc(),
+                AllocationPeriod.created_at.desc(),
+            )
+            .first()
+        )
+
+    def read_latest_confirmed_book_capital(
+        self,
+    ) -> dict[tuple[uuid.UUID, uuid.UUID], dict[str, int]]:
+        latest = self.get_latest_confirmed_period()
+        if latest is None:
+            return {}
+        snaps = (
+            self.db.query(AllocationModelSnapshot)
+            .filter(
+                AllocationModelSnapshot.period_id == latest.id,
+                AllocationModelSnapshot.book_capital.isnot(None),
+            )
+            .all()
+        )
+        out: dict[tuple[uuid.UUID, uuid.UUID], dict[str, int]] = {}
+        for snap in snaps:
+            parsed = parse_book_capital(snap.book_capital)
+            if parsed is not None:
+                out[(snap.user_id, snap.model_id)] = parsed
+        return out
 
 
 # ---------------------------------------------------------------------------
@@ -218,12 +291,15 @@ class MatrixReadRepository:
               (SELECT MAX(updated_at) FROM client_profiles)      AS clients_max,
               (SELECT COUNT(*)        FROM client_profiles)      AS clients_cnt,
               (SELECT MAX(updated_at) FROM client_ib_accounts)   AS accounts_max,
-              (SELECT COUNT(*)        FROM client_ib_accounts)   AS accounts_cnt
+              (SELECT COUNT(*)        FROM client_ib_accounts)   AS accounts_cnt,
+              (SELECT MAX(confirmed_at) FROM allocation_periods WHERE status = 'confirmed') AS conf_max,
+              (SELECT COUNT(*)          FROM allocation_periods WHERE status = 'confirmed') AS conf_cnt
         """)
         row = self.db.execute(sql).one()
         return {
-            "subs":     _WatermarkResult(row.subs_max,     row.subs_cnt     or 0),
-            "models":   _WatermarkResult(row.models_max,   row.models_cnt   or 0),
-            "clients":  _WatermarkResult(row.clients_max,  row.clients_cnt  or 0),
-            "accounts": _WatermarkResult(row.accounts_max, row.accounts_cnt or 0),
+            "subs":      _WatermarkResult(row.subs_max,     row.subs_cnt     or 0),
+            "models":    _WatermarkResult(row.models_max,   row.models_cnt   or 0),
+            "clients":   _WatermarkResult(row.clients_max,  row.clients_cnt  or 0),
+            "accounts":  _WatermarkResult(row.accounts_max, row.accounts_cnt or 0),
+            "confirmed": _WatermarkResult(row.conf_max,     row.conf_cnt     or 0),
         }

@@ -9,7 +9,7 @@ import json
 import logging
 import uuid
 from datetime import datetime, timezone
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Protocol
 
 from fastapi import HTTPException, status
@@ -17,7 +17,12 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.libs import client_ib_accounts
-from app.libs.allocation_matrix.repository import AllocationRepository, MatrixReadRepository
+from app.libs.allocation_matrix.repository import (
+    AllocationRepository,
+    MatrixReadRepository,
+    parse_book_capital,
+)
+from app.libs.allocation_report.utils import split_capital
 from app.libs.trade_models.repository import ModelRepository, SubscriptionRepository
 from app.models.pm import (
     AllocationPeriod,
@@ -27,6 +32,16 @@ from app.models.pm import (
 logger = logging.getLogger(__name__)
 
 _BOOKS = ("dt", "pt", "inb")
+
+
+def _as_uuid(value: Any) -> uuid.UUID | Any:
+    """Normalize raw SQL UUID strings (32-char hex or dashed) to uuid.UUID."""
+    if isinstance(value, uuid.UUID):
+        return value
+    try:
+        return uuid.UUID(str(value))
+    except (ValueError, TypeError):
+        return value
 
 
 def _required_books(value: Any) -> list[str]:
@@ -52,6 +67,29 @@ def _required_books(value: Any) -> list[str]:
         return ["dt"]
     present = {str(item).strip().lower() for item in value}
     return [code for code in _BOOKS if code in present]
+
+
+def _resolve_cell_capital(
+    fund: Decimal,
+    required_books: list[str],
+    stored: dict[str, int] | None,
+) -> tuple[dict[str, int], bool]:
+    """Resolve per-book whole-dollar capital and whether carried-over split mismatches fund."""
+    target = int(fund.to_integral_value(rounding=ROUND_HALF_UP))
+    if not required_books:
+        return {}, False
+    if len(required_books) == 1:
+        return {required_books[0]: target}, False
+    if stored is None:
+        even = split_capital(Decimal(target), required_books)
+        return {b: int(even[b]) for b in required_books}, False
+    resolved = {b: int(stored.get(b, 0)) for b in required_books}
+    mismatch = (
+        set(stored.keys()) != set(required_books)
+        or sum(resolved.values()) != target
+        or any(v < 0 for v in resolved.values())
+    )
+    return resolved, mismatch
 
 
 class ModelLookup(Protocol):
@@ -121,7 +159,10 @@ class AllocationService:
         return period
 
     def confirm_period(
-        self, period_id: uuid.UUID, actor: str
+        self,
+        period_id: uuid.UUID,
+        actor: str,
+        distributions: dict[str, dict[str, int]] | None = None,
     ) -> AllocationPeriod:
         """Snapshot current matrix, flip period → confirmed. Irreversible."""
         period = self.get_period(period_id)
@@ -132,20 +173,68 @@ class AllocationService:
 
         # Derive current matrix and write one snapshot row per cell.
         cells = self.sub_repo.list_active_subscriptions()
-        snapshot_rows = [
-            {
-                "user_id": cell.user_id,
-                "model_id": cell.model_id,
-                "multiplier": cell.multiplier,
-                "ib_account": cell.ib_account,
-            }
-            for cell in cells
-        ]
 
         # Freeze model name/size for every model referenced this period (DB B-4) —
         # allocation_model_snapshots no longer carries model_size directly.
         unique_model_ids = list({cell.model_id for cell in cells})
         model_map = self.model_repo.bulk_get(unique_model_ids)
+        latest_confirmed = self.alloc_repo.read_latest_confirmed_book_capital()
+
+        errors: list[str] = []
+        snapshot_rows: list[dict] = []
+        for cell in cells:
+            model = model_map.get(cell.model_id)
+            required = _required_books(model.required_books if model is not None else None)
+            model_size = (model.model_size or Decimal("0")) if model is not None else Decimal("0")
+            fund_dec = Decimal(cell.multiplier) * Decimal(model_size)
+            target = int(fund_dec.to_integral_value(rounding=ROUND_HALF_UP))
+            key = f"{cell.user_id}-{cell.model_id}"
+            model_label = model.name if model is not None else str(cell.model_id)
+
+            if distributions is not None and key in distributions:
+                raw_dist = distributions[key]
+                if not isinstance(raw_dist, dict):
+                    errors.append(f"{key} ({model_label}): invalid distribution payload")
+                    continue
+                normalized = {str(k).strip().lower(): v for k, v in raw_dist.items()}
+                if set(normalized.keys()) != set(required):
+                    errors.append(f"{key} ({model_label}): books must match {required}")
+                    continue
+                if any(isinstance(v, bool) or not isinstance(v, int) or v < 0 for v in normalized.values()):
+                    errors.append(f"{key} ({model_label}): amounts must be non-negative whole dollars")
+                    continue
+                if sum(normalized.values()) != target:
+                    errors.append(
+                        f"{key} ({model_label}): sum {sum(normalized.values())} != Account Fund {target}"
+                    )
+                    continue
+                chosen = {b: int(normalized[b]) for b in required}
+            else:
+                chosen, mismatch = _resolve_cell_capital(
+                    fund_dec, required, latest_confirmed.get((cell.user_id, cell.model_id))
+                )
+                if mismatch:
+                    errors.append(
+                        f"{key} ({model_label}): carried-over split sums to {sum(chosen.values())}, expected {target}"
+                    )
+                    continue
+
+            snapshot_rows.append(
+                {
+                    "user_id": cell.user_id,
+                    "model_id": cell.model_id,
+                    "multiplier": cell.multiplier,
+                    "ib_account": cell.ib_account,
+                    "book_capital": chosen,
+                }
+            )
+
+        if errors:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "Capital distribution does not match Account Fund for: " + "; ".join(errors),
+            )
+
         period_model_rows = [
             {
                 "model_id": mid,
@@ -172,7 +261,10 @@ class AllocationService:
         """Build the fully-derived AllocationViewOut dict from live subscriptions."""
         rows = self.matrix_repo.cell_and_roster_stream()
         model_rows = self.matrix_repo.live_models_with_aggregates()
-        return _build_matrix(rows, model_rows, is_open=True)
+        book_capital_map = self.alloc_repo.read_latest_confirmed_book_capital()
+        return _build_matrix(
+            rows, model_rows, is_open=True, book_capital_map=book_capital_map
+        )
 
     def derive_confirmed_matrix(self, period_id: uuid.UUID) -> dict:
         """Rebuild AllocationViewOut from frozen snapshots.
@@ -302,8 +394,17 @@ class AllocationService:
                 )
             )
 
+        book_capital_map: dict[tuple[uuid.UUID, uuid.UUID], dict[str, int]] = {}
+        for snap in snapshots:
+            parsed = parse_book_capital(snap.book_capital)
+            if parsed is not None:
+                book_capital_map[(snap.user_id, snap.model_id)] = parsed
+
         result = _build_matrix(
-            cell_rows + roster_rows, model_agg_rows, is_open=False
+            cell_rows + roster_rows,
+            model_agg_rows,
+            is_open=False,
+            book_capital_map=book_capital_map,
         )
         result["period_id"] = str(period_id)
         return result
@@ -313,10 +414,10 @@ class AllocationService:
     def compute_etag_components(self) -> tuple:
         """Return the watermark results used for ETag computation.
 
-        Order: subscriptions, live models, clients, client IB accounts.
+        Order: subscriptions, live models, clients, client IB accounts, confirmed periods.
         """
         wm = self.matrix_repo.combined_watermarks()
-        return wm["subs"], wm["models"], wm["clients"], wm["accounts"]
+        return wm["subs"], wm["models"], wm["clients"], wm["accounts"], wm["confirmed"]
 
 
 def _build_matrix(
@@ -324,6 +425,7 @@ def _build_matrix(
     model_rows: list,
     *,
     is_open: bool,
+    book_capital_map: dict[tuple[uuid.UUID, uuid.UUID], dict[str, int]] | None = None,
 ) -> dict:
     """Shared derivation logic for open and confirmed matrices.
 
@@ -351,7 +453,8 @@ def _build_matrix(
     col_units: dict[str, Decimal] = {}
     col_fund: dict[str, Decimal] = {}
     for mr in model_rows:
-        mid = str(mr.id)
+        mid_norm = _as_uuid(mr.id)
+        mid = str(mid_norm)
         model_map[mid] = mr
         col_units[mid] = Decimal(mr.col_units or 0)
         col_fund[mid] = Decimal(mr.col_fund or 0)
@@ -359,8 +462,10 @@ def _build_matrix(
     # Several book rows share one (client, model). Keep the multiplier once.
     grouped: dict[str, dict] = {}
     for cell in cell_rows:
-        uid = str(cell.user_id)
-        mid = str(cell.model_id)
+        uid_norm = _as_uuid(cell.user_id)
+        mid_norm = _as_uuid(cell.model_id)
+        uid = str(uid_norm)
+        mid = str(mid_norm)
         if mid not in model_map:
             continue
         key = f"{uid}-{mid}"
@@ -368,10 +473,14 @@ def _build_matrix(
         if slot is None:
             multiplier = cell.multiplier or ZERO
             model_size = cell.model_size or ZERO
+            fund_dec = Decimal(multiplier) * Decimal(model_size)
             slot = {
+                "uid_uuid": uid_norm,
+                "mid_uuid": mid_norm,
                 "model_id": mid,
                 "units": float(multiplier),
-                "fund": float(Decimal(multiplier) * Decimal(model_size)),
+                "fund_dec": fund_dec,
+                "fund": float(fund_dec),
                 "by_book": {},
             }
             grouped[key] = slot
@@ -384,11 +493,20 @@ def _build_matrix(
         required = _required_books(
             getattr(model_map[slot["model_id"]], "required_books", None)
         )
+        stored = (book_capital_map or {}).get((slot["uid_uuid"], slot["mid_uuid"]))
+        resolved_cap, mismatch = _resolve_cell_capital(
+            slot["fund_dec"], required, stored
+        )
         flat_cells[key] = {
             "units": slot["units"],
             "fund": slot["fund"],
+            "mismatch": mismatch if is_open else False,
             "accounts": [
-                {"book": book, "account": slot["by_book"].get(book)}
+                {
+                    "book": book,
+                    "account": slot["by_book"].get(book),
+                    "capital": resolved_cap.get(book, 0),
+                }
                 for book in required
             ],
         }
@@ -402,7 +520,7 @@ def _build_matrix(
         ms_val = float(mr.model_size) if mr.model_size is not None else None
         models_out.append(
             {
-                "id": str(mr.id),
+                "id": mid,
                 "name": mr.name,
                 "model_size": ms_val,
                 "master_ib": mr.master_ib,
@@ -417,7 +535,7 @@ def _build_matrix(
     # without subscriptions, so the matrix is visible after dummy data lands.
     clients_out = []
     for r in roster_rows:
-        uid = str(r.user_id)
+        uid = str(_as_uuid(r.user_id))
         clients_out.append(
             {
                 "id": uid,

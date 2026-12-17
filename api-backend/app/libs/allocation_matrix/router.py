@@ -67,7 +67,11 @@ def update_period(
     actor: Annotated[User, Depends(require_action(Action.ALLOCATION_WRITE))],
 ) -> object:
     if body.status == PeriodStatus.CONFIRMED:
-        return service.confirm_period(period_id, actor=actor.firebase_uid)
+        return service.confirm_period(
+            period_id,
+            actor=actor.firebase_uid,
+            distributions=body.distributions,
+        )
     raise HTTPException(
         status.HTTP_409_CONFLICT,
         f"Unsupported period status transition: {body.status!r}",
@@ -130,7 +134,7 @@ def get_allocation(
         # accounts are the current rows, so the cache key includes those
         # watermarks. A reassign then misses and the past matrix updates.
         pid_str = str(matched.id)
-        _, models_wm, _, accounts_wm = service.compute_etag_components()
+        _, models_wm, _, accounts_wm, _ = service.compute_etag_components()
         fresh = (
             f"{accounts_wm.max_updated_at}:{accounts_wm.count}|"
             f"{models_wm.max_updated_at}:{models_wm.count}"
@@ -152,8 +156,8 @@ def get_allocation(
     # Open period (explicit or default) — fall through to live derivation below.
 
     # --- Open matrix with ETag ---
-    subs_wm, models_wm, clients_wm, accounts_wm = service.compute_etag_components()
-    etag = _cache.compute_open_etag(subs_wm, models_wm, clients_wm, accounts_wm)
+    subs_wm, models_wm, clients_wm, accounts_wm, conf_wm = service.compute_etag_components()
+    etag = _cache.compute_open_etag(subs_wm, models_wm, clients_wm, accounts_wm, conf_wm)
 
     # 304 short-circuit.
     if if_none_match and if_none_match.strip('"') == etag:
