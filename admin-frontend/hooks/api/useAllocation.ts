@@ -3,13 +3,17 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getAllocation, confirmPeriod as confirmPeriodAction } from "@/app/(roles)/pm/allocation-matrix/actions";
 import { mapDtoToAllocationView, type AllocationView } from "@/lib/pm/allocation";
+import type { DraftDistributions } from "@/lib/pm/types";
 
 export interface UseAllocationResult {
   data: AllocationView | null;
   loading: boolean;
   error: string | null;
   refetch: () => void;
-  confirmPeriod: (periodId: string) => Promise<{ success: boolean; error?: string }>;
+  confirmPeriod: (
+    periodId: string,
+    distributions?: DraftDistributions,
+  ) => Promise<{ success: boolean; error?: string }>;
 }
 
 interface CacheEntry {
@@ -102,9 +106,9 @@ export function useAllocation(period?: string): UseAllocationResult {
   // Confirm the given period, invalidate stale open/label cache entries, and
   // reload the confirmed snapshot so the view immediately reflects frozen data.
   const doConfirm = useCallback(
-    async (periodId: string) => {
+    async (periodId: string, distributions?: DraftDistributions) => {
       try {
-        const result = await confirmPeriodAction(periodId);
+        const result = await confirmPeriodAction(periodId, distributions);
         if (result.success) {
           const confirmedLabel = result.data.label;
           cache.delete("__open__");

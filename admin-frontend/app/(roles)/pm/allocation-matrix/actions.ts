@@ -6,7 +6,7 @@ import {
   type APIResult,
   type AllocationFetchResult,
 } from "@/server/pm";
-import type { PeriodDTO } from "@/lib/pm/types";
+import type { DraftDistributions, PeriodDTO } from "@/lib/pm/types";
 import { logger } from "@/lib/logger";
 
 function toErrorResult(error: unknown): { success: false; error: string; code: string } {
@@ -37,10 +37,13 @@ export async function getAllocation(
   }
 }
 
-export async function confirmPeriod(id: string): Promise<APIResult<PeriodDTO>> {
+export async function confirmPeriod(
+  id: string,
+  distributions?: DraftDistributions,
+): Promise<APIResult<PeriodDTO>> {
   try {
     logger.log("🔄 Confirming PM allocation period:", id);
-    const response = await _confirmPeriod(id);
+    const response = await _confirmPeriod(id, distributions);
     logger.json("✅ Confirm period response:", response);
     return response;
   } catch (error) {
