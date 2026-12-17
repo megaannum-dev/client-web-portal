@@ -35,7 +35,7 @@ function makeDto(overrides: Partial<AllocationDTO> = {}): AllocationDTO {
       "c1-m1": {
         units: 4,
         fund: 400000,
-        accounts: [{ book: "dt", account: "U1111111" }],
+        accounts: [{ book: "dt", account: "U1111111", capital: 400000 }],
       },
     },
     total_fund: 400000,
@@ -109,10 +109,11 @@ describe("useAllocation", () => {
     await waitFor(() => expect(result.current.loading).toBe(false));
 
     await act(async () => {
-      const r = await result.current.confirmPeriod("p2");
+      const r = await result.current.confirmPeriod("p2", { "c1-m1": { dt: 400000 } });
       expect(r.success).toBe(true);
     });
 
+    expect(mockedConfirmPeriod).toHaveBeenCalledWith("p2", { "c1-m1": { dt: 400000 } });
     expect(mockedGetAllocation).toHaveBeenLastCalledWith("2026-12", undefined);
     expect(result.current.data?.periods[0].status).toBe("confirmed");
   });

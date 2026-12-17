@@ -3,7 +3,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { Briefcase } from "@/lib/icons";
 import { type AllocationView } from "@/lib/pm/allocation";
-import type { BookCode } from "@/lib/pm/types";
+import type { BookCode, DraftDistributions } from "@/lib/pm/types";
 import { fmtMoneyShort } from "@/lib/pm/format";
 import { BOOK_CHIP, BookChip } from "@/components/rm/BookAccountStack";
 import { type Toggle } from "./ViewToggle";
@@ -65,10 +65,12 @@ function CellAccounts({ accounts }: { accounts: BookAccount[] }) {
 }
 
 export function Matrix({
-  data, view, onOpen,
+  data, view, isOpen = false, draftSplits, onOpen,
 }: {
   data: AllocationView;
   view: Toggle;
+  isOpen?: boolean;
+  draftSplits?: DraftDistributions;
   onOpen: (cid: string, mid: string) => void;
 }) {
   const cols = data.liveModels;
@@ -115,6 +117,8 @@ export function Matrix({
                     data={data}
                     cid={c.id}
                     mid={m.id}
+                    isOpen={isOpen}
+                    draftSplit={isOpen ? draftSplits?.[`${c.id}-${m.id}`] : undefined}
                     primary={cellPrimary}
                     onOpen={onOpen}
                   />
@@ -148,11 +152,13 @@ export function Matrix({
 }
 
 export function MatrixCell({
-  data, cid, mid, primary, onOpen,
+  data, cid, mid, isOpen = false, draftSplit, primary, onOpen,
 }: {
   data: AllocationView;
   cid: string;
   mid: string;
+  isOpen?: boolean;
+  draftSplit?: Partial<Record<BookCode, number>>;
   primary: (units: number, mid: string) => string;
   onOpen: (cid: string, mid: string) => void;
 }) {
@@ -166,16 +172,37 @@ export function MatrixCell({
       </td>
     );
   }
+  const needsResplit = Boolean(isOpen && cell.mismatch && !draftSplit);
+  const hasDraft = Boolean(isOpen && draftSplit);
+  const bg = needsResplit
+    ? (hover ? "#ffedd1" : "#fff6e6")
+    : (hover ? "rgb(var(--color-surface-low))" : "transparent");
+
   return (
     <td
       className="min-w-[150px] cursor-pointer border-t border-outline-variant px-4 py-3 align-top transition-colors"
-      style={{ background: hover ? "rgb(var(--color-surface-low))" : "transparent" }}
+      style={{ background: bg }}
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}
       onClick={() => onOpen(cid, mid)}
     >
-      <div className="text-[17px] font-bold tabular-nums tracking-[-0.01em] text-on-surface">
-        {primary(cell.units, mid)}
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[17px] font-bold tabular-nums tracking-[-0.01em] text-on-surface">
+          {primary(cell.units, mid)}
+        </span>
+        {needsResplit && (
+          <span
+            className="rounded-full px-1.5 py-[1px] text-[10px] font-bold uppercase tracking-[0.04em]"
+            style={{ background: "#ffe2b0", color: "#9a5b00" }}
+          >
+            Re-split
+          </span>
+        )}
+        {!needsResplit && hasDraft && (
+          <span className="rounded-full bg-primary-fixed px-1.5 py-[1px] text-[10px] font-bold uppercase tracking-[0.04em] text-primary">
+            Edited
+          </span>
+        )}
       </div>
       <div className="mt-[3px] text-[12.5px] font-semibold tabular-nums text-secondary">
         {fmtMoneyShort(data.cellFund(cid, mid))}

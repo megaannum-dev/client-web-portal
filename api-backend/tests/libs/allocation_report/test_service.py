@@ -112,13 +112,14 @@ def _client(db, model, n: int, multiplier: str, books: dict[str, str], *, with_p
 
 @pytest.fixture
 def world(session):
-    """DIV (size 500k). Client 1: 3 units, books pt + dt (-> 1.0m on dt, 0.5m on pt). Client 2: 1 unit."""
+    """DIV (size 500k). Client 1: 3 units, books dt + pt (-> 750k each). Client 2: 1 unit."""
     model = Model(
         id=uuid.uuid4(),
         name="Dividend",
         status=ModelStatus.LIVE,
         code="DIV",
         model_size=Decimal("500000"),
+        required_books=["dt", "pt"],
         permissions=["stocks", "options"],
     )
     session.add(model)
@@ -206,14 +207,15 @@ def test_get_draft_out_trading_day_omits_sign_time_and_null_optional_fields(sess
     assert draft_dict["fa_master"] == FA
     assert draft_dict["prepared_by"] == "crm"
     assert draft_dict["models"] == [
-        {"model_code": "DIV", "capital_total_usd": 2_000_000.0, "account_count": 3}
+        {"model_code": "DIV", "capital_total_usd": 2_000_000.0, "account_count": 4}
     ]
 
     by_ib = {a["ib_account"]: a for a in draft_dict["accounts"]}
-    assert set(by_ib) == {"U1000001", "U1000002", "U1000003"}
-    assert by_ib["U1000001"]["capital_usd"] == 1_000_000.0
-    assert by_ib["U1000002"]["capital_usd"] == 500_000.0
-    assert by_ib["U1000003"]["capital_usd"] == 500_000.0
+    assert set(by_ib) == {"U1000001", "U1000002", "U1000003", ""}
+    assert by_ib["U1000001"]["capital_usd"] == 750_000.0
+    assert by_ib["U1000002"]["capital_usd"] == 750_000.0
+    assert by_ib["U1000003"]["capital_usd"] == 250_000.0
+    assert by_ib[""]["capital_usd"] == 250_000.0
     assert by_ib["U1000001"]["account_value_usd"] == 1_000_000.5
     assert by_ib["U1000003"]["account_value_usd"] == 0.0
     for acc in draft_dict["accounts"]:
@@ -318,6 +320,7 @@ def test_capital_split_uses_model_size_skips_none_or_below_min_and_keeps_empty_c
         status=ModelStatus.LIVE,
         code="CUSTOM",
         model_size=Decimal("300000"),
+        required_books=["dt", "pt"],
         permissions=["futures"],
     )
     no_size = Model(
@@ -347,10 +350,12 @@ def test_capital_split_uses_model_size_skips_none_or_below_min_and_keeps_empty_c
     session.add_all([custom, no_size, zero_size, uncoded])
     session.flush()
 
-    # Custom: 3 * 300k = 900k across dt + pt -> dt gets 600k, pt gets 300k
+    # Custom: 3 * 300k = 900k across dt + pt -> even split 450k each
     _client(session, custom, 10, "3", {"pt": "U2000002", "dt": "U2000001"})
-    # Custom below minimum: 1 * 300k across 2 accounts needs 600k -> skipped
+    # Custom 1 unit across 2 books (Rule 1: per-model min, not per-account) -> 150k each
     _client(session, custom, 11, "1", {"pt": "U2000004", "dt": "U2000003"})
+    # Custom below per-model minimum (multiplier < 1) -> skipped
+    _client(session, custom, 15, "0.5", {"pt": "U2000009", "dt": "U2000008"})
     # No model_size -> skipped
     _client(session, no_size, 12, "2", {"dt": "U2000005"})
     # model_size <= 0 -> skipped
@@ -359,14 +364,16 @@ def test_capital_split_uses_model_size_skips_none_or_below_min_and_keeps_empty_c
     _client(session, uncoded, 14, "1", {"dt": "U2000007"}, with_profile=False, active_onboarding=False)
     session.commit()
 
-    activity[SOURCE] = _facts(SOURCE, "U2000001", "U2000002", "U2000007")
+    activity[SOURCE] = _facts(SOURCE, "U2000001", "U2000002", "U2000003", "U2000004", "U2000007")
     draft = AllocationReportService(session).get_draft_out().draft
     assert draft is not None
 
     by_ib = {a.ib_account: a for a in draft.accounts}
-    assert set(by_ib) == {"U2000001", "U2000002", "U2000007"}
-    assert (by_ib["U2000001"].model_code, by_ib["U2000001"].capital_usd) == ("CUSTOM", 600_000.0)
-    assert (by_ib["U2000002"].model_code, by_ib["U2000002"].capital_usd) == ("CUSTOM", 300_000.0)
+    assert set(by_ib) == {"U2000001", "U2000002", "U2000003", "U2000004", "U2000007"}
+    assert (by_ib["U2000001"].model_code, by_ib["U2000001"].capital_usd) == ("CUSTOM", 450_000.0)
+    assert (by_ib["U2000002"].model_code, by_ib["U2000002"].capital_usd) == ("CUSTOM", 450_000.0)
+    assert (by_ib["U2000003"].model_code, by_ib["U2000003"].capital_usd) == ("CUSTOM", 150_000.0)
+    assert (by_ib["U2000004"].model_code, by_ib["U2000004"].capital_usd) == ("CUSTOM", 150_000.0)
     assert (by_ib["U2000007"].model_code, by_ib["U2000007"].client_ref, by_ib["U2000007"].mandate_ok) == (
         "",
         "",
@@ -374,7 +381,7 @@ def test_capital_split_uses_model_size_skips_none_or_below_min_and_keeps_empty_c
     )
     assert [(m.model_code, m.capital_total_usd, m.account_count) for m in draft.models] == [
         ("", 200_000.0, 1),
-        ("CUSTOM", 900_000.0, 2),
+        ("CUSTOM", 1_200_000.0, 4),
     ]
 
 
@@ -903,3 +910,81 @@ def test_approve_during_open_window_with_manual_edits_and_zero_account_model(
     with pytest.raises(HTTPException) as exc:
         service.approve(edited_draft, approver)
     assert exc.value.status_code == 409
+
+
+# ---------------------------------------------------------------------------
+# 8. Confirmed matrix book_capital feed, fallback & unassigned books
+# ---------------------------------------------------------------------------
+
+
+def test_draft_uses_latest_confirmed_book_capital_and_falls_back_on_mismatch(session, activity):
+    from app.libs.allocation_matrix.service import AllocationService
+
+    model = Model(
+        id=uuid.uuid4(),
+        name="Multi Book",
+        status=ModelStatus.LIVE,
+        code="MBK",
+        model_size=Decimal("50000"),
+        required_books=["dt", "pt", "inb"],
+        permissions=["stocks"],
+    )
+    session.add(model)
+    session.flush()
+    u1 = _client(session, model, 21, "2", {"dt": "U3000001", "pt": "U3000002", "inb": "U3000003"})
+    session.commit()
+
+    matrix_svc = AllocationService(session)
+    period = matrix_svc.create_period("2027-12")
+    matrix_svc.confirm_period(
+        period.id,
+        actor="pm-1",
+        distributions={f"{u1.id}-{model.id}": {"dt": 50_000, "pt": 30_000, "inb": 20_000}},
+    )
+
+    activity[SOURCE] = _facts(SOURCE, "U3000001", "U3000002", "U3000003")
+    draft = AllocationReportService(session).get_draft_out().draft
+    assert draft is not None
+    by_ib = {a.ib_account: a.capital_usd for a in draft.accounts}
+    assert by_ib == {"U3000001": 50_000.0, "U3000002": 30_000.0, "U3000003": 20_000.0}
+
+    # If live multiplier changes before a new matrix confirmation, report falls back to even split
+    sub = session.query(ClientSubscription).filter_by(user_id=u1.id, model_id=model.id).one()
+    sub.multiplier = Decimal("4")  # 200_000 / 3 -> 66_666, 66_667, 66_667
+    session.commit()
+
+    draft_fallback = AllocationReportService(session).get_draft_out().draft
+    assert draft_fallback is not None
+    by_ib_fallback = {a.ib_account: a.capital_usd for a in draft_fallback.accounts}
+    assert by_ib_fallback == {"U3000001": 66_666.0, "U3000002": 66_667.0, "U3000003": 66_667.0}
+
+
+def test_draft_emits_unassigned_required_books_without_collision(session, activity):
+    model = Model(
+        id=uuid.uuid4(),
+        name="Three Book",
+        status=ModelStatus.LIVE,
+        code="TBK",
+        model_size=Decimal("100000"),
+        required_books=["dt", "pt", "inb"],
+        permissions=["stocks"],
+    )
+    session.add(model)
+    session.flush()
+    # Only dt is assigned; pt and inb are both unassigned (no ClientIbAccount row / None)
+    u1 = _client(session, model, 31, "1", {"dt": "U4000001"})
+    session.add(ClientIbAccount(user_id=u1.id, model_id=model.id, book="pt", ib_account=None))
+    session.commit()
+
+    activity[SOURCE] = _facts(SOURCE, "U4000001")
+    draft = AllocationReportService(session).get_draft_out().draft
+    assert draft is not None
+    assert len(draft.accounts) == 3
+    assigned = [a for a in draft.accounts if a.ib_account == "U4000001"]
+    unassigned = [a for a in draft.accounts if a.ib_account == ""]
+    assert len(assigned) == 1
+    assert assigned[0].capital_usd == 33_333.0
+    assert sorted(a.capital_usd for a in unassigned) == [33_333.0, 33_334.0]
+    assert draft.models == [
+        schemas.AllocationModelOut(model_code="TBK", capital_total_usd=100_000.0, account_count=3)
+    ]

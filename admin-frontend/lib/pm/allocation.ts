@@ -17,8 +17,22 @@ import type {
   AllocationDTO,
   AllocationMap,
   AllocationModel,
+  BookCode,
   Period,
 } from "./types";
+
+export function evenSplitCapital(fund: number, books: BookCode[]): Record<BookCode, number> {
+  const out = {} as Record<BookCode, number>;
+  const n = books.length;
+  if (n === 0) return out;
+  const total = Math.round(fund);
+  const base = Math.floor(total / n);
+  const extra = total % n;
+  for (let i = 0; i < n; i++) {
+    out[books[i]] = base + (i >= n - extra ? 1 : 0);
+  }
+  return out;
+}
 
 export interface AllocationView {
   models: AllocationModel[];
@@ -63,7 +77,11 @@ export function mapDtoToAllocationView(dto: AllocationDTO): AllocationView {
 
   const alloc: AllocationMap = {};
   for (const [key, cell] of Object.entries(dto.cells)) {
-    alloc[key] = { units: cell.units, accounts: cell.accounts ?? [] };
+    alloc[key] = {
+      units: cell.units,
+      accounts: cell.accounts ?? [],
+      mismatch: cell.mismatch ?? false,
+    };
   }
 
   const periods: Period[] = dto.periods.map((p) => ({

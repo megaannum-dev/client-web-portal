@@ -13,6 +13,7 @@ import { cookies } from "next/headers";
 import { getApiBase } from "@/lib/auth-api";
 import type {
   AllocationDTO,
+  DraftDistributions,
   IbAccountOption,
   MaterialDTO,
   ModelDTO,
@@ -158,9 +159,14 @@ export async function getAllocation(
   return apiClientConditional<AllocationDTO>(path, etag);
 }
 
-export async function confirmPeriod(id: string): Promise<APIResult<PeriodDTO>> {
+export async function confirmPeriod(
+  id: string,
+  distributions?: DraftDistributions,
+): Promise<APIResult<PeriodDTO>> {
   return apiClient<PeriodDTO>(ENDPOINTS.PM.PATCH_PERIOD(id), {
     method: "PATCH",
-    body: JSON.stringify({ status: "confirmed" }),
+    body: JSON.stringify(
+      distributions ? { status: "confirmed", distributions } : { status: "confirmed" },
+    ),
   });
 }

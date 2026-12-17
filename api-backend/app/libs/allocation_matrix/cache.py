@@ -64,7 +64,13 @@ class AllocationCache:
             self._store.clear()
 
     @staticmethod
-    def compute_open_etag(subs: Any, models: Any, clients: Any, accounts: Any) -> str:
+    def compute_open_etag(
+        subs: Any,
+        models: Any,
+        clients: Any,
+        accounts: Any,
+        confirmed: Any = None,
+    ) -> str:
         """Derive ETag from the watermark probes, including client IB accounts."""
         raw = (
             f"{subs.max_updated_at}:{subs.count}|"
@@ -72,6 +78,8 @@ class AllocationCache:
             f"{clients.max_updated_at}:{clients.count}|"
             f"{accounts.max_updated_at}:{accounts.count}"
         )
+        if confirmed is not None:
+            raw += f"|{confirmed.max_updated_at}:{confirmed.count}"
         return hashlib.sha1(raw.encode()).hexdigest()[:16]
 
 
@@ -95,5 +103,11 @@ def put_confirmed(period_id: str, value: Any) -> None:
     _cache.put_confirmed(period_id, value)
 
 
-def compute_open_etag(subs: Any, models: Any, clients: Any, accounts: Any) -> str:
-    return _cache.compute_open_etag(subs, models, clients, accounts)
+def compute_open_etag(
+    subs: Any,
+    models: Any,
+    clients: Any,
+    accounts: Any,
+    confirmed: Any = None,
+) -> str:
+    return _cache.compute_open_etag(subs, models, clients, accounts, confirmed)

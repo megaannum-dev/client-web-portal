@@ -151,11 +151,26 @@ export interface AllocationClient {
 export interface AllocationBookAccount {
   book: BookCode;
   account: string | null;
+  capital: number;
 }
 
 export interface AllocationCell {
   units: number;
   accounts: AllocationBookAccount[];
+  mismatch?: boolean;
+}
+
+/** Per-(client, model) draft capital splits keyed `"${clientId}-${modelId}"`. */
+export type DraftDistributions = Record<string, Partial<Record<BookCode, number>>>;
+
+/** Cell whose carried-over split no longer sums to Account Fund. */
+export interface MismatchedCell {
+  cid: string;
+  mid: string;
+  clientName: string;
+  modelName: string;
+  expected: number;
+  current: number;
 }
 
 /** Sparse allocation grid keyed `"${clientId}-${modelId}"`. */
@@ -244,7 +259,9 @@ export interface AllocationCellDTO {
   /** Precomputed: units × model_size (BE-5). */
   fund: number;
   /** Current accounts for the model's required books, ordered dt, pt, inb. */
-  accounts: { book: BookCode; account: string | null }[];
+  accounts: { book: BookCode; account: string | null; capital: number }[];
+  /** True on open periods when carried-over split does not sum to fund. */
+  mismatch?: boolean;
 }
 
 /** One model column in the allocation matrix payload. */

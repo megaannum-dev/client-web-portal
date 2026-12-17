@@ -12,7 +12,7 @@ import json
 import uuid
 from collections import defaultdict
 from datetime import date, datetime, time, timedelta
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException, status
@@ -24,6 +24,8 @@ from app.core.crm_contract import US_HOLIDAYS
 from app.core.flex_activity import archived_activity_days, load_activity
 from app.core.flex_query import FlexUnavailable
 from app.core.signing import SigningUnavailable, sign
+from app.libs.allocation_matrix.repository import AllocationRepository
+from app.libs.allocation_matrix.service import _required_books
 from app.libs.allocation_report.repository import AllocationReportRepository
 from app.libs.allocation_report.schemas import (
     AllocationAccountOut,
@@ -34,7 +36,6 @@ from app.libs.allocation_report.schemas import (
     SnapshotViewOut,
 )
 from app.libs.allocation_report.utils import split_capital
-from app.libs.client_ib_accounts import BOOKS
 from app.models.allocation_report import CrmAllocationSnapshot
 from app.models.onboarding import AllotRdmpKind, AllotRdmpStatus
 from app.models.users import User
@@ -218,24 +219,46 @@ class AllocationReportService:
             events[(e.user_id, e.model_id)].append(e)
         prev_accounts = {a["ib_account"] for a in previous.get("accounts", [])} if previous else set()
         in_ib = {a.ib_account: a for a in facts.accounts}
+        confirmed_splits = AllocationRepository(self.db).read_latest_confirmed_book_capital()
 
         accounts: list[dict] = []
         for sub, model in subs:
             if model.model_size is None or model.model_size <= 0:
                 continue
-            model_code = model.code or ""
-            ibs = [
-                a.ib_account
-                for a in sorted(by_sub[(sub.user_id, sub.model_id)], key=lambda a: BOOKS.index(a.book))
-            ]
-            if not ibs:
+            total_capital = sub.multiplier * model.model_size
+            if total_capital < model.model_size:
                 continue
-            split = split_capital(sub.multiplier * model.model_size, ibs, model.model_size)
-            for ib, capital in split.items():
+            required = _required_books(model.required_books)
+            if not required:
+                continue
+            model_code = model.code or ""
+            ib_by_book = {
+                a.book: a.ib_account
+                for a in by_sub[(sub.user_id, sub.model_id)]
+                if a.ib_account
+            }
+            target = int(total_capital.to_integral_value(rounding=ROUND_HALF_UP))
+            stored = confirmed_splits.get((sub.user_id, sub.model_id))
+            if (
+                stored is not None
+                and set(stored.keys()) == set(required)
+                and all(
+                    isinstance(v, int) and not isinstance(v, bool) and v >= 0
+                    for v in stored.values()
+                )
+                and sum(stored.values()) == target
+            ):
+                split_by_book = {book: Decimal(stored[book]) for book in required}
+            else:
+                split_by_book = split_capital(total_capital, required)
+
+            for book in required:
+                capital = split_by_book[book]
+                ib = ib_by_book.get(book, "")
                 state, change, cash_date = self._state(
                     events[(sub.user_id, sub.model_id)], ib, trade_date, prev_accounts
                 )
-                ib_row = in_ib.get(ib)
+                ib_row = in_ib.get(ib) if ib else None
                 row: dict = {
                     "ib_account": ib,
                     "client_ref": refs.get(sub.user_id, ""),

@@ -1,12 +1,11 @@
 """Allocation report helpers: interim capital split and client money aggregation from accepted snapshots."""
 
 from __future__ import annotations
-from decimal import ROUND_HALF_UP, Decimal
 
 import json
 import uuid
 from datetime import date
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 
 from sqlalchemy.orm import Session
 
@@ -14,21 +13,19 @@ from app.libs.allocation_report.repository import AllocationReportRepository
 from app.models.pm import ClientIbAccount
 
 
-class CapitalBelowMinimum(ValueError):
-    pass
+def split_capital(capital: Decimal, accounts: list[str]) -> dict[str, Decimal]:
+    """Fair whole-dollar split. `accounts` is in canonical book order (dt, pt, inb).
 
-
-def split_capital(capital: Decimal, accounts: list[str], minimum: Decimal) -> dict[str, Decimal]:
-    """Fair whole-unit split. `accounts` is book order (dt, pt, inb).
-
-    Capital is rounded to the nearest whole unit, then divided equally. The remainder
-    is handed out one unit at a time to the earliest accounts, so 10000000 / 3 is
-    3333334, 3333333, 3333333. Raises CapitalBelowMinimum if capital < len(accounts) * minimum.
+    Capital is rounded to the nearest whole dollar, then divided equally. The
+    remainder (+1 per dollar) is assigned to the last accounts, so 100_000 / 3
+    is 33_333, 33_333, 33_334. Minimum capital applies per model, not per account.
     """
     n = len(accounts)
+    if n == 0:
+        return {}
     total = int(capital.to_integral_value(rounding=ROUND_HALF_UP))
-    base, extra = divmod(total, n) if n else (0, 0)
-    return {a: Decimal(base + (1 if i < extra else 0)) for i, a in enumerate(accounts)}
+    base, extra = divmod(total, n)
+    return {a: Decimal(base + (1 if i >= n - extra else 0)) for i, a in enumerate(accounts)}
 
 
 def client_accounts(db: Session, user_id: uuid.UUID) -> set[str]:
