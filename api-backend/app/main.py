@@ -39,9 +39,16 @@ from app.libs.onboarding.scheduler import start_scheduler as start_onboarding_sc
 from app.libs.post_trade_allocation.router import router as post_trade_allocation_router
 from app.libs.post_trade_allocation.scheduler import (
     PTA_SCHEDULER_TZ,
+    PTA_VALIDATION_TIME,
+    PTA_VALIDATION_TZ,
     start_scheduler as start_pta_scheduler,
 )
 from app.libs.reconciliation.router import router as reconciliation_router
+from app.libs.reconciliation.scheduler import (
+    RECONCILE_SCHEDULER_TIMES,
+    RECONCILE_SCHEDULER_TZ,
+    start_scheduler as start_reconcile_scheduler,
+)
 from app.libs.reports.router import router as reports_router
 from app.libs.staff.router import router as staff_router
 from app.libs.trade_models.router import router as trade_models_router
@@ -57,9 +64,14 @@ logger = logging.getLogger(__name__)
 async def lifespan(_: FastAPI):  # type: ignore[type-arg]
     settings = get_settings()
     logger.info(
-        "Allocation trigger timezone %s, PTA trigger timezone %s, IB before market %s, IB after market %s",
+        "Allocation trigger timezone %s, PTA trigger timezone %s, PTA validation %s %s, "
+        "Reconcile times %s %s, IB before market %s, IB after market %s",
         ALLOCATION_SCHEDULER_TZ,
         PTA_SCHEDULER_TZ,
+        PTA_VALIDATION_TIME,
+        PTA_VALIDATION_TZ,
+        RECONCILE_SCHEDULER_TIMES,
+        RECONCILE_SCHEDULER_TZ,
         settings.ib_before_market.strftime("%H:%M"),
         settings.ib_after_market.strftime("%H:%M"),
     )
@@ -86,6 +98,7 @@ async def lifespan(_: FastAPI):  # type: ignore[type-arg]
     scheduler_task = start_scheduler()
     allocation_scheduler_task = start_allocation_scheduler()
     pta_scheduler_task = start_pta_scheduler()
+    reconcile_scheduler_task = start_reconcile_scheduler()
     onboarding_scheduler_task = start_onboarding_scheduler()
     override_expiry_scheduler_task = start_override_expiry_scheduler()
     yield
@@ -93,6 +106,7 @@ async def lifespan(_: FastAPI):  # type: ignore[type-arg]
         scheduler_task,
         allocation_scheduler_task,
         pta_scheduler_task,
+        reconcile_scheduler_task,
         onboarding_scheduler_task,
         override_expiry_scheduler_task,
     ):
