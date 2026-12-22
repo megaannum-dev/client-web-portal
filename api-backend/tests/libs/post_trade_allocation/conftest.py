@@ -11,16 +11,19 @@ app/schemas/post_trade_allocation.py, and stdlib/pytest — no sibling -db/-fe c
 from __future__ import annotations
 
 import uuid
+import xml.etree.ElementTree as ET
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
+from io import BytesIO
 
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from app.core import storage as storage_module
 from app.core.database import Base
-from app.core.flex_query import FlexRows, FlexUnavailable
+from app.core.storage import Bucket, get_storage
 from app.libs.post_trade_allocation import service as service_module
 from app.models.pm import (
     AllocationModelSnapshot,
@@ -138,49 +141,50 @@ def make_order(
     return order
 
 
-# --- IB archive double -------------------------------------------------------
+# --- IB archive storage helper -----------------------------------------------
 #
-# run() generates a document per trading day from the IB flex archive and will
-# not scan past the newest archived day. Tests declare the archive with
-# use_archive(); by default it is empty (run() then does nothing).
+# run() reads archived Flex XML files from Bucket.IB_FLEX. Tests declare the
+# archive with use_archive(), which writes real TCF XML bytes under tmp_path.
 
 
-class FakeArchive:
-    """Stands in for StoredFetcher.
-
-    `fills_by_day` maps a date to the fill-row dicts IB delivered for it;
-    `empty_days` are days IB delivered a statement with no trades; a day in
-    neither was never delivered, and fetch() raises FlexUnavailable for it.
-    """
-
-    fills_by_day: dict = {}
-    empty_days: set = set()
-
-    def days(self):
-        return sorted(self.fills_by_day, reverse=True)
-
-    def fetch(self, day):
-        if day in self.fills_by_day:
-            return FlexRows(orders=[], fills=list(self.fills_by_day[day]))
-        if day in self.empty_days:
-            return FlexRows(orders=[], fills=[])
-        raise FlexUnavailable(f"no stored IB statement for {day}")
+def _build_tcf_xml(day_token: str, fills: list[dict]) -> bytes:
+    root = ET.Element("FlexQueryResponse", {"type": "TCF"})
+    stmts = ET.SubElement(root, "FlexStatements", {"count": "1"})
+    stmt = ET.SubElement(
+        stmts,
+        "FlexStatement",
+        {
+            "fromDate": day_token,
+            "toDate": day_token,
+            "whenGenerated": f"{day_token};180500",
+        },
+    )
+    confirms = ET.SubElement(stmt, "TradeConfirms")
+    for fill in fills:
+        attrs = {k: str(v) for k, v in fill.items() if v is not None}
+        attrs.setdefault("levelOfDetail", "EXECUTION")
+        ET.SubElement(confirms, "TradeConfirm", attrs)
+    return ET.tostring(root, encoding="utf-8", xml_declaration=True)
 
 
 @pytest.fixture(autouse=True)
-def fake_archive(monkeypatch):
-    """Autouse so no test can reach the real crm_filesystem/ archive, or the
-    real filesystem at all, through StoredFetcher."""
-    FakeArchive.fills_by_day = {}
-    FakeArchive.empty_days = set()
-    monkeypatch.setattr(service_module, "StoredFetcher", FakeArchive)
-    # Every delivered statement, with fills or empty -- what the anchor reads.
-    monkeypatch.setattr(
-        service_module,
-        "archived_days",
-        lambda: sorted(set(FakeArchive.fills_by_day) | FakeArchive.empty_days),
+def fake_archive(tmp_path, monkeypatch):
+    """Autouse so no test can reach the real crm_filesystem/ archive."""
+    from types import SimpleNamespace
+
+    fake_settings = SimpleNamespace(
+        storage_backend="local",
+        storage_root=str(tmp_path),
+        **{f"storage_root_{b.value}": None for b in Bucket},
     )
-    yield FakeArchive
+    monkeypatch.setattr(storage_module, "get_settings", lambda: fake_settings)
+    get_storage.cache_clear()
+    service_module._XML_HASH_CACHE.clear()
+    try:
+        yield tmp_path
+    finally:
+        get_storage.cache_clear()
+        service_module._XML_HASH_CACHE.clear()
 
 
 def _as_date(token: str) -> date:
@@ -214,13 +218,26 @@ def make_fill(*, trade_id: str = "T1", account: str = "U18018569", **overrides) 
     return row
 
 
+def write_archive_xml(day_token: str, raw: bytes) -> str:
+    """Write raw XML bytes directly to Bucket.IB_FLEX for `day_token` (YYYYMMDD)."""
+    day = _as_date(day_token)
+    key = f"trade-confirm/{day:%Y-%m}/ib_trades_{day:%Y%m%d}.xml"
+    get_storage(Bucket.IB_FLEX).save_at(BytesIO(raw), key)
+    return key
+
+
 def use_archive(*, records=None, empty: tuple = ()) -> None:
-    """Pin the archive. `records` maps a YYYYMMDD token to its fill rows
-    (an iterable of bare tokens means delivered-with-no-fills rows)."""
+    """Write real TCF Flex XML files into the isolated IB_FLEX bucket.
+
+    `records` maps a YYYYMMDD token to its fill rows (an iterable of bare
+    tokens means delivered-with-no-fills rows).
+    """
     if records is None:
         records = {}
     if not isinstance(records, dict):
         records = {t: [] for t in records}
-    FakeArchive.fills_by_day = {_as_date(t): rows for t, rows in records.items()}
-    FakeArchive.empty_days = {_as_date(t) for t in empty}
+    for token, rows in records.items():
+        write_archive_xml(token, _build_tcf_xml(token, list(rows)))
+    for token in empty:
+        write_archive_xml(token, _build_tcf_xml(token, []))
 

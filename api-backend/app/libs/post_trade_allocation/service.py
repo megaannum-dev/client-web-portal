@@ -6,20 +6,23 @@ trading day that has none yet. The GET path serves traded amounts from the store
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from collections import Counter, defaultdict
-from datetime import date, datetime, timedelta
+from collections.abc import Callable
+from datetime import date, datetime, time
 from decimal import ROUND_HALF_UP, Decimal
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from sqlalchemy.orm import Session
 
+from app.core import flex_import, ib_ingest
 from app.core.config import get_settings
-from app.core.flex_query import FlexUnavailable, StoredFetcher
-from app.core.ib_ingest import archived_days
+from app.core.scheduler import active_window
 from app.core.signing import SigningUnavailable, signing_available
+from app.core.storage import Bucket, StoredFile, get_storage
 from app.libs.client_ib_accounts import owner_by_account
 from app.libs.post_trade_allocation import document
 from app.libs.post_trade_allocation.contract import (
@@ -44,6 +47,30 @@ from app.schemas.post_trade_allocation import (
 logger = logging.getLogger(__name__)
 
 _NY = ZoneInfo("America/New_York")
+_XML_HASH_CACHE: dict[tuple[str, int | None, float | None], str] = {}
+
+
+def _xml_key(day: date) -> str:
+    return f"trade-confirm/{day:%Y-%m}/ib_trades_{day:%Y%m%d}.xml"
+
+
+def _xml_hash_for(info: StoredFile) -> tuple[str, Callable[[], bytes]]:
+    storage = get_storage(Bucket.IB_FLEX)
+    mtime_ts = info.modified_at.timestamp() if info.modified_at is not None else None
+    cache_key = (info.key, info.size_bytes, mtime_ts)
+    if info.size_bytes is not None and mtime_ts is not None and cache_key in _XML_HASH_CACHE:
+        def _read_later() -> bytes:
+            with storage.open(info.key) as handle:
+                return handle.read()
+
+        return _XML_HASH_CACHE[cache_key], _read_later
+
+    with storage.open(info.key) as handle:
+        raw = handle.read()
+    digest = hashlib.sha256(raw).hexdigest()
+    if info.size_bytes is not None and mtime_ts is not None:
+        _XML_HASH_CACHE[cache_key] = digest
+    return digest, lambda: raw
 
 
 class PostTradeAllocationService:
@@ -51,13 +78,15 @@ class PostTradeAllocationService:
         self.db = db
         self.repo = PostTradeAllocationRepository(db)
 
-    def run(self) -> list[tuple[date, int]]:
-        """Generate a document for every trading day that has none, oldest first.
+    def run(self, *, now_et: datetime | None = None) -> list[tuple[date, int]]:
+        """Sync archived IB Flex XML and generate PTA documents for the active window.
 
-        Pending = weekdays in [floor, anchor], not US holidays, with no document
-        yet. Floor is the earliest stored document, or the anchor itself on a
-        first run (one date, not all of history). A day whose statement is not
-        archived yet stays pending and is retried next run.
+        Walks trading days in the configured lookback window (oldest first).
+        Unchanged files whose sha256 matches `ib_flex_sync_state.xml_sha256`
+        (and whose latest document was not rejected by PC) are a strict no-op.
+        Changed files replace DB orders/trades/summaries and generate a new PTA
+        version (unless content_key is unchanged and not rejected) atomically
+        with updating `xml_sha256`.
 
         Returns [(trade_date, version)] for the documents written.
         """
@@ -72,16 +101,25 @@ class PostTradeAllocationService:
             logger.warning("PTA: no signing key; nothing written, will retry next run")
             return []
 
-        anchor = self._resolve_anchor()
-        if anchor is None:
-            # No source data at all -- a fresh install, not an error.
-            logger.info("PTA: no archived IB statements; nothing to generate")
-            return []
+        now = (now_et or datetime.now(_NY)).astimezone(_NY)
+        lookback_period = getattr(settings, "pta_lookback_period", "month")
+        after_market = getattr(settings, "ib_after_market", time(18, 0))
+        anchor_raw = getattr(settings, "pta_anchor_date", None)
+        anchor_override = (
+            datetime.strptime(anchor_raw, "%Y%m%d").date() if anchor_raw else None
+        )
+        window = active_window(
+            now, lookback_period, after_market, anchor_override=anchor_override
+        )
+        stat_by_key = {f.key: f for f in get_storage(Bucket.IB_FLEX).list("trade-confirm")}
 
         out: list[tuple[date, int]] = []
-        for day in self._pending_dates(anchor):
+        for day in window:
+            info = stat_by_key.get(_xml_key(day))
+            if info is None:
+                continue
             try:
-                written = self._run_one_date(day, fa_master, accounts)
+                written = self._sync_one_date(day, info, fa_master, accounts, now)
             except SigningUnavailable:
                 logger.warning("PTA: signing key went away; stopping, will retry next run")
                 break
@@ -91,54 +129,60 @@ class PostTradeAllocationService:
 
     # --- run() helpers -------------------------------------------------------
 
-    def _resolve_anchor(self) -> str | None:
-        """Newest trading day the scan may reach, as YYYYMMDD.
-
-        PTA_ANCHOR_DATE when set, else the newest day the IB flex archive holds
-        a statement for -- so generation never runs ahead of its source. An
-        EMPTY statement counts: it is positive evidence nothing traded.
-        Returns None when neither is available (archived_days() is [] and a
-        bare max([]) would raise).
-
-        Read ONCE per run() and passed down, so a statement landing mid-scan
-        cannot move the target.
+    def _sync_one_date(
+        self,
+        day: date,
+        info: StoredFile,
+        fa_master: str,
+        accounts: set[str],
+        now_et: datetime,
+    ) -> int | None:
+        """One date, one transaction. Returns the new PTA version, or None when
+        nothing new was written (no-op, invalid XML, or whitespace-only edit).
         """
-        configured = get_settings().pta_anchor_date
-        if configured:
-            return configured
-        days = archived_days()
-        return max(days).strftime("%Y%m%d") if days else None
+        disk_sha256, read_raw = _xml_hash_for(info)
+        state = self.repo.get_sync_state(day)
+        latest = self.repo.latest_document(day)
+        latest_status = self.repo.latest_pc_status(latest.id) if latest else None
+        last_rejected = latest_status is not None and latest_status.status == "rejected"
 
-    def _pending_dates(self, anchor: str) -> list[date]:
-        """Trading days (weekday, not a US holiday) in [floor, anchor] with no document."""
-        last = datetime.strptime(anchor, "%Y%m%d").date()
-        floor = self.repo.earliest_document_date() or last
-        if floor > last:
-            return []
-        have = self.repo.document_dates(floor, last)
-        out = []
-        day = floor
-        while day <= last:
-            if day.weekday() < 5 and day not in US_HOLIDAYS and day not in have:
-                out.append(day)
-            day += timedelta(days=1)
-        return out
-
-    def _run_one_date(self, day: date, fa_master: str, accounts: set[str]) -> int | None:
-        """One date, one transaction. Returns the new version, or None when
-        nothing was written (statement unavailable, or content unchanged).
-
-        One bad date must not undo the dates already generated earlier in this
-        same scan, hence per-date commits.
-        """
-        try:
-            rows = StoredFetcher().fetch(day).fills
-        except FlexUnavailable:
-            logger.warning("PTA: no stored IB statement for %s; will retry next run", day)
+        if (
+            state is not None
+            and state.xml_sha256 == disk_sha256
+            and latest is not None
+            and not last_rejected
+        ):
             return None
+        if state is not None and state.failed_sha256 == disk_sha256:
+            return None
+
+        raw = read_raw()
+        disk_sha256 = hashlib.sha256(raw).hexdigest()
+        try:
+            file_type, orders, trades, summaries = ib_ingest.validate_trade_payload(
+                day, raw, now_et=None
+            )
+        except (ib_ingest.IngestFailed, ValueError) as exc:
+            logger.error("PTA: invalid XML for %s (%s); keeping prior state", day, exc)
+            self.repo.upsert_sync_state(day, failed_sha256=disk_sha256)
+            self.db.commit()
+            return None
+
         try:
             with self.db.begin_nested():
-                version = self._generate(day, rows, fa_master, accounts)
+                flex_import.replace_day(
+                    day, orders, trades, summaries, conn=self.db.connection()
+                )
+                version = self._generate(
+                    day,
+                    trades,
+                    fa_master,
+                    accounts,
+                    file_type=file_type,
+                    force_reemit=last_rejected,
+                    now_et=now_et,
+                )
+                self.repo.upsert_sync_state(day, xml_sha256=disk_sha256, failed_sha256=None)
             self.db.commit()
             return version
         except SigningUnavailable:
@@ -149,17 +193,49 @@ class PostTradeAllocationService:
             logger.exception("PTA: document generation failed for %s", day)
             raise
 
-    def _generate(self, day: date, rows: list[dict], fa_master: str, accounts: set[str]) -> int | None:
+    def _generate(
+        self,
+        day: date,
+        rows: list[dict],
+        fa_master: str,
+        accounts: set[str],
+        *,
+        file_type: str = "TCF",
+        force_reemit: bool = False,
+        now_et: datetime | None = None,
+    ) -> int | None:
         latest = self.repo.latest_document(day)
         previous = json.loads(latest.document) if latest else None
-        doc = document.build(rows, trade_date=day, fa_master=fa_master, previous=previous)
-        if previous and document.content_key(doc) == document.content_key(previous):
+        accepted = self.repo.latest_accepted_document(day)
+        supersedes_id = (
+            json.loads(accepted.document)["report_id"]
+            if accepted
+            else (previous["report_id"] if previous else None)
+        )
+        ib_report_kind = "flex_activity" if file_type == "AF" else "flex_trade_confirmation"
+        doc = document.build(
+            rows,
+            trade_date=day,
+            fa_master=fa_master,
+            previous=previous,
+            ib_report_kind=ib_report_kind,
+            supersedes_report_id=supersedes_id,
+        )
+        if previous and document.content_key(doc) == document.content_key(previous) and not force_reemit:
             return None  # same statement content: nothing new to write
 
         self.repo.insert_document(day, doc["version"], json.dumps(doc, ensure_ascii=False))
+        if force_reemit:
+            logger.warning(
+                "PTA %s v%s regenerated after PC rejection (supersedes=%s)",
+                day,
+                doc["version"],
+                supersedes_id,
+            )
         # The checker only alerts (log line); it never blocks the insert and stores nothing.
         try:
-            ctx = Context(fa_master, accounts, US_HOLIDAYS, today=datetime.now(_NY).date(), previous=previous)
+            today = (now_et or datetime.now(_NY)).astimezone(_NY).date()
+            ctx = Context(fa_master, accounts, US_HOLIDAYS, today=today, previous=previous)
             errors, warnings = check_issues(doc, ctx, signed=True)
             status = status_of(errors, warnings)
             warn_counts = Counter(w.code for w in warnings)

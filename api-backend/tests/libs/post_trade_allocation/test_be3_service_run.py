@@ -32,6 +32,7 @@ def _reset() -> None:
 def signing_key(tmp_path, monkeypatch):
     monkeypatch.setenv("STORAGE_ROOT", str(tmp_path))
     monkeypatch.setenv("CRM_SIGNING_KEY_ID", "test-key")
+    monkeypatch.setenv("PTA_ANCHOR_DATE", "20260603")
     _reset()
     signing.ensure_key("test-key")
     yield
@@ -99,15 +100,20 @@ def test_rerun_on_the_same_statement_writes_nothing_new(session, service):
     assert len(_docs(session)) == 1
 
 
-def test_changed_statement_for_a_known_day_is_not_regenerated_by_run(session, service):
-    """A day with a document is never pending, so run() leaves it alone even
-    if the archived statement later changes."""
+def test_changed_statement_for_a_known_day_generates_v2_superseding_v1(session, service):
+    """When an archived statement changes within the active window, run()
+    repatches DB rows and emits v2 superseding v1."""
     use_archive(records={"20260603": [make_fill()]})
-    service.run()
+    assert service.run() == [(WED, 1)]
     use_archive(records={"20260603": [make_fill(), make_fill(trade_id="T2")]})
 
-    assert service.run() == []
-    assert len(_docs(session)) == 1
+    assert service.run() == [(WED, 2)]
+    v1_row, v2_row = _docs(session)
+    v1, v2 = json.loads(v1_row.document), json.loads(v2_row.document)
+    assert v2["version"] == 2
+    assert v2["supersedes"] == v1["report_id"]
+    assert v2["report_id"] != v1["report_id"]
+    assert v2["fill_count"] == 2
 
 
 def test_weekday_with_no_fills_still_gets_a_document(session, service):
@@ -120,11 +126,17 @@ def test_weekday_with_no_fills_still_gets_a_document(session, service):
     assert doc["fills"] == []
 
 
-def test_weekends_and_holidays_are_skipped_but_trading_days_between_are_filled(session, service):
-    # Floor = Thu 2026-07-02 (seeded). Fri 07-03 is the observed Independence Day
-    # holiday, 07-04/05 a weekend, so Mon 07-06 is the next trading day.
+def test_weekends_and_holidays_are_skipped_but_trading_days_between_are_filled(
+    session, service, monkeypatch
+):
+    # Anchor = Mon 2026-07-06. Fri 07-03 is the observed Independence Day
+    # holiday, 07-04/05 a weekend, so only Mon 07-06 is generated from the
+    # delivered archive files (07-02 already seeded with a document and absent
+    # from the archive).
+    monkeypatch.setenv("PTA_ANCHOR_DATE", "20260706")
+    get_settings.cache_clear()
     service.repo.insert_document(date(2026, 7, 2), 1, "{}")
-    use_archive(empty=("20260702", "20260703", "20260706"))
+    use_archive(empty=("20260703", "20260706"))
 
     written = service.run()
 

@@ -162,7 +162,9 @@ def take(row: dict, master: str) -> bool:
 
 def build(rows: Iterable[dict], *, trade_date: date, fa_master: str, previous: dict | None,
           report_type: str = "post_trade_allocation", schema_version: str = "1.0",
-          prepared_by: str = "crm.pta-scheduler", now: datetime | None = None) -> dict:
+          prepared_by: str = "crm.pta-scheduler", now: datetime | None = None,
+          ib_report_kind: str = "flex_trade_confirmation",
+          supersedes_report_id: str | None = None) -> dict:
     schema = contract.FORMATS[(report_type, schema_version)].schema
     mapping = MAPPINGS[(report_type, schema_version)]
     items = schema["properties"]["fills"]["items"]
@@ -177,10 +179,12 @@ def build(rows: Iterable[dict], *, trade_date: date, fa_master: str, previous: d
         "as_of": (now or datetime.now(timezone.utc)).isoformat(timespec="seconds"),
         "fa_master": fa_master,
         "prepared_by": prepared_by,
-        "source.ib_report_kind": "flex_trade_confirmation",
+        "source.ib_report_kind": ib_report_kind,
         "source.ib_report_date": day,
         "version": previous["version"] + 1 if previous else 1,
-        "supersedes": previous["report_id"] if previous else None,
+        "supersedes": (
+            supersedes_report_id if supersedes_report_id is not None else previous["report_id"]
+        ) if previous else None,
         "complete": True,                           # signed = final
         "fill_count": len(fills),
         "fills": fills,
