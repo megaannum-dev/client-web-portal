@@ -26,7 +26,6 @@ import time as time_mod
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from app.core.config import get_settings as _get_settings
 from app.core.scheduler import (
     IntervalTask,
     active_window,
@@ -41,8 +40,9 @@ _TICK_SECONDS = 60
 PTA_SCHEDULER_ENABLED = _env_bool("PTA_SCHEDULER_ENABLED", True)
 IB_INGEST_ENABLED = _env_bool("IB_INGEST_ENABLED", True)
 PTA_VALIDATION_ENABLED = _env_bool("PTA_VALIDATION_ENABLED", True)
-PTA_SCHEDULER_TZ = os.getenv("PTA_SCHEDULER_TZ", "America/New_York")
-PTA_VALIDATION_TIME = _get_settings().pta_validation_time.strftime("%H:%M")
+PTA_SCHEDULER_TIME = os.getenv("PTA_SCHEDULER_TIME", "07:00")
+PTA_SCHEDULER_TZ = os.getenv("PTA_SCHEDULER_TZ", "Asia/Hong_Kong")
+PTA_VALIDATION_TIME = os.getenv("PTA_VALIDATION_TIME", "19:30")
 PTA_VALIDATION_TZ = os.getenv("PTA_VALIDATION_TZ", "Asia/Hong_Kong")
 PTA_SCHEDULER_DAYS = {
     d.strip().upper() for d in os.getenv("PTA_SCHEDULER_DAYS", "MON,TUE,WED,THU,FRI").split(",")
@@ -113,11 +113,17 @@ async def _pull1_missing_xmls(
     )
 
     have = set(archived_days())
-    backoff = getattr(get_settings(), "ib_flex_retry_backoff_seconds", 900)
+    settings = get_settings()
+    backoff = getattr(settings, "ib_flex_retry_backoff_seconds", 900)
+    sched_time = getattr(settings, "pta_scheduler_time", time(*_parse_hm(PTA_SCHEDULER_TIME)))
+    sched_tz = ZoneInfo(getattr(settings, "pta_scheduler_tz", PTA_SCHEDULER_TZ))
+    now_sched = now_et.astimezone(sched_tz)
     mono = time_mod.monotonic() if now_mono is None else now_mono
     attempted: list[date] = []
 
     for day in window:
+        if day == now_et.date() and now_sched.time() < sched_time:
+            continue
         if day in have or not _backoff_elapsed(_last_pull1_attempt, day, mono, backoff):
             continue
         _last_pull1_attempt[day] = mono

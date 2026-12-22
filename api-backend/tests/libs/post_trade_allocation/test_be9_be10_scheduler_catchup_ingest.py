@@ -95,7 +95,7 @@ def test_pull1_skips_archived_days_and_retries_only_after_backoff(monkeypatch):
     day_done = date(2026, 6, 1)
     day_miss = date(2026, 6, 2)
     window = [day_done, day_miss]
-    now_et = datetime(2026, 6, 2, 18, 30, tzinfo=_ET)
+    now_et = datetime(2026, 6, 2, 19, 30, tzinfo=_ET)  # 2026-06-03 07:30 HKT (>= 07:00 HKT)
 
     calls: list[date] = []
     should_fail = True

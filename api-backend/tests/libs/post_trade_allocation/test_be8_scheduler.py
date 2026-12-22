@@ -105,15 +105,13 @@ def test_start_scheduler_returns_task_when_enabled(monkeypatch):
 
 
 def test_scheduler_defaults_are_enabled_without_env_override():
-    from datetime import time as dt_time
-    from app.core.config import Settings
-
     assert sched.PTA_SCHEDULER_ENABLED is True
     assert sched.IB_INGEST_ENABLED is True
     assert sched.PTA_VALIDATION_ENABLED is True
-    assert Settings(_env_file=None).pta_validation_time == dt_time(7, 0)
+    assert sched.PTA_VALIDATION_TIME == "19:30"
     assert sched.PTA_VALIDATION_TZ == "Asia/Hong_Kong"
-    assert sched.PTA_SCHEDULER_TZ == "America/New_York"
+    assert sched.PTA_SCHEDULER_TIME == "07:00"
+    assert sched.PTA_SCHEDULER_TZ == "Asia/Hong_Kong"
 
 
 # --- make_task(): runs every 60s tick without run_condition -------------------
