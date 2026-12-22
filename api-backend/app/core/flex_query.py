@@ -17,10 +17,12 @@ import contextlib
 import logging
 import os
 import socket
+import threading
 import time
 import xml.etree.ElementTree as ET
 from datetime import date, datetime
 from functools import lru_cache
+from io import BytesIO
 from typing import Iterator, NamedTuple, Protocol
 from urllib.error import URLError
 from urllib.parse import urlparse, urlunparse
@@ -34,6 +36,7 @@ from app.core.storage import Bucket, get_storage
 logger = logging.getLogger(__name__)
 
 _DATE_LEN = len("YYYYMMDD")
+_FLEX_ENV_LOCK = threading.Lock()
 
 
 class FlexRows(NamedTuple):
@@ -102,6 +105,27 @@ class StoredFetcher:
                 found.add(day)
         return sorted(found, reverse=True)
 
+    def fetch_with_type(self, day: date) -> tuple[str, FlexRows]:
+        """Validate and parse the archived statement for `day`, returning its
+        detected type (`"TCF"` or `"AF"`) alongside its rows."""
+        key = f"trade-confirm/{day:%Y-%m}/ib_trades_{day:%Y%m%d}.xml"
+        try:
+            handle = self._storage.open(key)
+        except FileNotFoundError as exc:
+            raise FlexUnavailable(f"no stored IB statement for {day:%Y-%m-%d}") from exc
+        with handle:
+            raw = handle.read()
+        try:
+            file_type, _headers = flex_import.validate_trade_xml(raw)
+        except ValueError as exc:
+            raise FlexUnavailable(
+                f"invalid stored IB statement for {day:%Y-%m-%d}: {exc}"
+            ) from exc
+        orders, trades, _summaries, _counts, _o, _t, _s = flex_import.parse(
+            BytesIO(raw), file_type
+        )
+        return file_type, FlexRows(orders=orders, fills=trades)  # type: ignore[arg-type]
+
     def fetch(self, day: date) -> FlexRows:
         """A present file that parses to zero rows means "IB delivered a
         statement showing no trades" -- that case returns FlexRows([], []).
@@ -110,14 +134,7 @@ class StoredFetcher:
         into the same empty result. It raises FlexUnavailable instead, so
         callers (reconciliation) can tell "nothing happened" apart from
         "we don't know what happened"."""
-        key = f"trade-confirm/{day:%Y-%m}/ib_trades_{day:%Y%m%d}.xml"
-        try:
-            handle = self._storage.open(key)
-        except FileNotFoundError as exc:
-            raise FlexUnavailable(f"no stored IB statement for {day:%Y-%m-%d}") from exc
-        with handle:
-            orders, trades, _summaries, _counts, _o, _t, _s = flex_import.parse(handle, "TCF")
-        return FlexRows(orders=orders, fills=trades)  # type: ignore[arg-type]
+        return self.fetch_with_type(day)[1]
 
 
 class LiveFetcher:
@@ -191,21 +208,22 @@ def _flex_date_range(day: date | None) -> Iterator[None]:
         return
 
     key = "IB_FLEXREPORT_URL"
-    previous = os.environ.get(key)
-    if previous is None:
-        from ib_async.flexreport import FLEXREPORT_URL
-
-        base = FLEXREPORT_URL
-    else:
-        base = previous
-    os.environ[key] = f"{base}fd={day:%Y%m%d}&td={day:%Y%m%d}&"
-    try:
-        yield
-    finally:
+    with _FLEX_ENV_LOCK:
+        previous = os.environ.get(key)
         if previous is None:
-            os.environ.pop(key, None)
+            from ib_async.flexreport import FLEXREPORT_URL
+
+            base = FLEXREPORT_URL
         else:
-            os.environ[key] = previous
+            base = previous
+        os.environ[key] = f"{base}fd={day:%Y%m%d}&td={day:%Y%m%d}&"
+        try:
+            yield
+        finally:
+            if previous is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = previous
 
 
 _DEPRECATED_FLEX_HOSTS = frozenset({"gdcdyn.interactivebrokers.com"})
@@ -231,11 +249,15 @@ def _download_with_host_fallback(report: object, token: str, query_id: str) -> N
     """
     from ib_async.flexreport import FlexError
 
+    settings = get_settings()
+    timeout = getattr(settings, "ib_flex_http_timeout_seconds", 30)
+    max_poll_attempts = getattr(settings, "ib_flex_max_poll_attempts", 60)
+
     send_base = report.get_url()  # type: ignore[attr-defined]
     send_host = urlparse(send_base).netloc
     send_url = f"{send_base}t={token}&q={query_id}&v=3"
 
-    resp = urlopen(send_url)
+    resp = urlopen(send_url, timeout=timeout)
     root = ET.fromstring(resp.read())
     status_el = root.find("Status")
     if status_el is not None and status_el.text == "Success":
@@ -260,11 +282,11 @@ def _download_with_host_fallback(report: object, token: str, query_id: str) -> N
         )
         get_base = fallback_base
 
-    while True:
+    for attempt in range(max_poll_attempts):
         time.sleep(1)
         get_url = f"{get_base}?q={code}&t={token}&v=3"
         try:
-            resp = urlopen(get_url)
+            resp = urlopen(get_url, timeout=timeout)
         except URLError as exc:
             if isinstance(exc.reason, socket.gaierror) and get_base != fallback_base:
                 logger.warning(
@@ -273,7 +295,7 @@ def _download_with_host_fallback(report: object, token: str, query_id: str) -> N
                     send_host,
                 )
                 get_base = fallback_base
-                resp = urlopen(f"{get_base}?q={code}&t={token}&v=3")
+                resp = urlopen(f"{get_base}?q={code}&t={token}&v=3", timeout=timeout)
             else:
                 raise
         data = resp.read()
@@ -281,12 +303,18 @@ def _download_with_host_fallback(report: object, token: str, query_id: str) -> N
         if len(stmt_root) and stmt_root[0].tag == "code":
             msg = stmt_root[0].text
             if msg and msg.startswith("Statement generation in progress"):
-                logger.info("IB Flex statement still generating...")
+                logger.info(
+                    "IB Flex statement still generating (attempt %d/%d)...",
+                    attempt + 1,
+                    max_poll_attempts,
+                )
                 continue
             raise FlexError(msg)
         report.data = data  # type: ignore[attr-defined]
         report.root = stmt_root  # type: ignore[attr-defined]
         break
+    else:
+        raise FlexError("IB Flex statement generation timed out")
     logger.info("IB Flex statement retrieved.")
 
 
@@ -316,7 +344,10 @@ def _cached_flex_report(  # type: ignore[no-untyped-def]
 
 
 def download_day(
-    day: date, query_id_setting: str = "ib_flex_query_id"
+    day: date,
+    query_id_setting: str = "ib_flex_query_id",
+    *,
+    query_id_override: str | None = None,
 ) -> object:  # -> ib_async.FlexReport, but ib_async is optional
     """Fetch the raw Flex report for exactly one day (`FlexReport.data` holds
     the raw response bytes). Used by the scheduled ingest job, which stores
@@ -335,10 +366,12 @@ def download_day(
     """
     settings = get_settings()
     # query_id_setting lets the Activity Flex (ib_flex_activity_query_id) reuse this path.
-    token, query_id = settings.ib_flex_token, getattr(settings, query_id_setting)
+    token = settings.ib_flex_token
+    query_id = query_id_override or getattr(settings, query_id_setting)
     if not token or not query_id:
+        source = "query_id_override" if query_id_override is not None else query_id_setting
         raise FlexUnavailable(
-            f"ib_flex_token/{query_id_setting} are not configured — Flex Web Service unavailable"
+            f"ib_flex_token/{source} are not configured — Flex Web Service unavailable"
         )
     try:
         from ib_async import FlexReport  # lazy: keep ib_async off the default stored path

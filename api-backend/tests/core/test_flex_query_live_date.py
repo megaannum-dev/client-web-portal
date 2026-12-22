@@ -106,7 +106,7 @@ def test_download_rewrites_deprecated_gdcdyn_host(monkeypatch) -> None:
 
     seen_urls: list[str] = []
 
-    def fake_urlopen(url: str):
+    def fake_urlopen(url: str, timeout=None):
         seen_urls.append(url)
         if "SendRequest" in url:
             body = (
@@ -154,7 +154,7 @@ def test_download_falls_back_to_send_host_on_dns_error(monkeypatch) -> None:
 
     seen_urls: list[str] = []
 
-    def fake_urlopen(url: str):
+    def fake_urlopen(url: str, timeout=None):
         seen_urls.append(url)
         if "SendRequest" in url:
             body = (
