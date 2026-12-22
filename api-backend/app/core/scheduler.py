@@ -11,9 +11,14 @@ import inspect
 import logging
 import os
 from collections.abc import Callable
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
+from zoneinfo import ZoneInfo
+
+from app.core.crm_contract import US_HOLIDAYS
 
 logger = logging.getLogger(__name__)
+
+_ET = ZoneInfo("America/New_York")
 
 Work = Callable[[], object]
 
@@ -49,6 +54,70 @@ def ingest_days(
     horizon = today - timedelta(days=365)
     gap += (d for d in failed if d not in have and horizon <= d < today)
     return sorted({*gap, today})
+
+
+def lookback_floor(today_et: date, period: str) -> date:
+    """Start date (inclusive) of the calendar lookback period containing `today_et`."""
+    if period == "week":
+        return today_et - timedelta(days=today_et.weekday())
+    if period == "month":
+        return today_et.replace(day=1)
+    if period == "quarter":
+        quarter_start_month = ((today_et.month - 1) // 3) * 3 + 1
+        return date(today_et.year, quarter_start_month, 1)
+    if period == "year":
+        return date(today_et.year, 1, 1)
+    raise ValueError(f"Unsupported lookback period: {period!r}")
+
+
+def previous_trading_day(
+    day: date,
+    holidays: frozenset[date] = US_HOLIDAYS,
+) -> date:
+    """Most recent weekday strictly before `day` that is not in `holidays`."""
+    d = day - timedelta(days=1)
+    while d.weekday() >= 5 or d in holidays:
+        d -= timedelta(days=1)
+    return d
+
+
+def closed_through(
+    now_et: datetime,
+    after_market: time,
+    holidays: frozenset[date] = US_HOLIDAYS,
+) -> date:
+    """Latest US trading day whose session has closed as of `now_et`."""
+    et = now_et.astimezone(_ET)
+    today = et.date()
+    if today.weekday() < 5 and today not in holidays and et.time() >= after_market:
+        return today
+    return previous_trading_day(today, holidays)
+
+
+def active_window(
+    now_et: datetime,
+    period: str,
+    after_market: time,
+    anchor_override: date | None = None,
+    holidays: frozenset[date] = US_HOLIDAYS,
+) -> list[date]:
+    """Sorted US trading days in the active lookback window through the ceiling date."""
+    ceiling = (
+        anchor_override
+        if anchor_override is not None
+        else closed_through(now_et, after_market, holidays)
+    )
+    floor_ref = ceiling if anchor_override is not None else now_et.astimezone(_ET).date()
+    floor = lookback_floor(floor_ref, period)
+    if floor > ceiling:
+        return []
+    days: list[date] = []
+    d = floor
+    while d <= ceiling:
+        if d.weekday() < 5 and d not in holidays:
+            days.append(d)
+        d += timedelta(days=1)
+    return days
 
 
 class IntervalTask:
