@@ -45,6 +45,9 @@ from app.models.crm_records import (  # noqa: F401
     PcOrderSplit,
     PcRecordStatus,
 )
+from app.models.ib_flex_sync import (  # noqa: F401
+    IbFlexSyncState,
+)
 from app.models.onboarding import (  # noqa: F401
     ClientOnboarding,
     OnboardingDocument,
