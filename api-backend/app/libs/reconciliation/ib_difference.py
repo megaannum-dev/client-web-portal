@@ -6,6 +6,7 @@ difference keeps the id it was first given. Ids are `D-<YYYYMMDD of its trade da
 """
 from __future__ import annotations
 
+import copy
 import json
 import uuid
 from datetime import datetime, timezone
@@ -59,6 +60,56 @@ def assign_ids(found: list[dict], earlier_docs: list[dict]) -> list[dict]:
             top[prefix] = top.get(prefix, 0) + 1
             diff_id = f"{prefix}-{top[prefix]:04d}"
         out.append({"difference_id": diff_id, **d})
+    return out
+
+
+def assign_ids_and_resolutions(
+    found: list[dict],
+    earlier_docs: list[dict],
+    *,
+    resolution_code: str = "crm_corrected",
+) -> list[dict]:
+    """Differences to send now: new, changed, re-opened, or auto-resolved since earlier checks.
+
+    `earlier_docs` are this day's earlier ib_difference documents in chronological row order.
+    Any difference whose latest row is `"open"` and whose natural key is absent from `found`
+    is emitted with `"status": "resolved"` and `"resolution": resolution_code`.
+    """
+    latest_by_key: dict[tuple, tuple[str, str, dict]] = {}  # natural key -> (id, payload, row)
+    latest_by_id: dict[str, dict] = {}                      # difference_id -> latest row
+    top: dict[str, int] = {}                                # D-YYYYMMDD -> highest NNNN issued
+    for doc in earlier_docs:
+        for d in doc["differences"]:
+            latest_by_key[natural_key(d)] = (d["difference_id"], _payload(d), d)
+            latest_by_id[d["difference_id"]] = d
+            prefix, _, n = d["difference_id"].rpartition("-")
+            if n.isdigit():
+                top[prefix] = max(top.get(prefix, 0), int(n))
+
+    out: list[dict] = []
+    active_keys: set[tuple] = set()
+    for d in found:
+        key = natural_key(d)
+        if key in active_keys:      # identical twin in one check (no ids, same figures): one row says it
+            continue
+        active_keys.add(key)
+        if key in latest_by_key:
+            diff_id, last_payload, last_row = latest_by_key[key]
+            if last_row.get("status") == "open" and last_payload == _payload(d):
+                continue                                # nothing new to say
+        else:
+            prefix = "D-" + d["trade_date"].replace("-", "")
+            top[prefix] = top.get(prefix, 0) + 1
+            diff_id = f"{prefix}-{top[prefix]:04d}"
+        out.append({"difference_id": diff_id, **d})
+
+    for diff_id, last_row in latest_by_id.items():
+        if last_row.get("status") == "open" and natural_key(last_row) not in active_keys:
+            closing = copy.deepcopy(last_row)
+            closing["status"] = "resolved"
+            closing["resolution"] = resolution_code
+            out.append(closing)
+
     return out
 
 
