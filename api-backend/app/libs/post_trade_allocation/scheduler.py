@@ -26,6 +26,7 @@ import time as time_mod
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
+from app.core.config import get_settings as _get_settings
 from app.core.scheduler import (
     IntervalTask,
     active_window,
@@ -41,7 +42,7 @@ PTA_SCHEDULER_ENABLED = _env_bool("PTA_SCHEDULER_ENABLED", True)
 IB_INGEST_ENABLED = _env_bool("IB_INGEST_ENABLED", True)
 PTA_VALIDATION_ENABLED = _env_bool("PTA_VALIDATION_ENABLED", True)
 PTA_SCHEDULER_TZ = os.getenv("PTA_SCHEDULER_TZ", "America/New_York")
-PTA_VALIDATION_TIME = os.getenv("PTA_VALIDATION_TIME", "19:30")
+PTA_VALIDATION_TIME = _get_settings().pta_validation_time.strftime("%H:%M")
 PTA_VALIDATION_TZ = os.getenv("PTA_VALIDATION_TZ", "Asia/Hong_Kong")
 PTA_SCHEDULER_DAYS = {
     d.strip().upper() for d in os.getenv("PTA_SCHEDULER_DAYS", "MON,TUE,WED,THU,FRI").split(",")

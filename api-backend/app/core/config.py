@@ -47,6 +47,9 @@ class Settings(BaseSettings):
     # once per run() and never re-read, so it cannot drift mid-scan.
     pta_anchor_date: str | None = None
     pta_lookback_period: Literal["week", "month", "quarter", "year"] = "month"
+    # Pull 2 (T+1 validation/expiry re-pull) wall-clock time in PTA_VALIDATION_TZ
+    # (default Asia/Hong_Kong: 07:00 HKT = 18:00 EST / 19:00 EDT, right after 17:00-18:00 ET).
+    pta_validation_time: time = time(7, 0)
 
     # Bootstrap CLI — pre-seeded Super Admin (BE-20)
     bootstrap_admin_email: str | None = None
