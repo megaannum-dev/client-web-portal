@@ -104,7 +104,11 @@ async def _pull1_missing_xmls(
     Watcher.
     """
     from app.core.config import get_settings
-    from app.core.flex_query import FlexUnavailable
+    from app.core.flex_query import (
+        FlexRateLimited,
+        FlexUnavailable,
+        rate_limit_remaining_seconds,
+    )
     from app.core.ib_ingest import (
         IngestFailed,
         MarketStillOpen,
@@ -112,13 +116,21 @@ async def _pull1_missing_xmls(
         fetch_and_archive_day,
     )
 
+    mono = time_mod.monotonic() if now_mono is None else now_mono
+    remaining = rate_limit_remaining_seconds(now_mono=mono)
+    if remaining > 0:
+        logger.info(
+            "PTA scheduler: Pull 1 paused for IB Flex rate-limit cooldown (%ds remaining)",
+            int(remaining),
+        )
+        return []
+
     have = set(archived_days())
     settings = get_settings()
     backoff = getattr(settings, "ib_flex_retry_backoff_seconds", 900)
     sched_time = getattr(settings, "pta_scheduler_time", time(*_parse_hm(PTA_SCHEDULER_TIME)))
     sched_tz = ZoneInfo(getattr(settings, "pta_scheduler_tz", PTA_SCHEDULER_TZ))
     now_sched = now_et.astimezone(sched_tz)
-    mono = time_mod.monotonic() if now_mono is None else now_mono
     attempted: list[date] = []
 
     for day in window:
@@ -133,6 +145,15 @@ async def _pull1_missing_xmls(
             _last_pull1_attempt.pop(day, None)
         except MarketStillOpen:
             logger.info("PTA scheduler: Pull 1 %s not ingested — market still open", day)
+        except FlexRateLimited as exc:
+            _last_pull1_attempt.pop(day, None)
+            logger.warning(
+                "PTA scheduler: Pull 1 hit IB Flex cooldown error on %s (%s); resetting pulls for %ds",
+                day,
+                exc,
+                int(exc.retry_after_seconds or 600),
+            )
+            break
         except FlexUnavailable:
             logger.warning("PTA scheduler: Pull 1 IB Flex unavailable for %s", day, exc_info=True)
         except IngestFailed:
@@ -159,7 +180,11 @@ async def _pull2_validate_latest(
     """
     from app.core.config import get_settings
     from app.core.database import SessionLocal
-    from app.core.flex_query import FlexUnavailable
+    from app.core.flex_query import (
+        FlexRateLimited,
+        FlexUnavailable,
+        rate_limit_remaining_seconds,
+    )
     from app.core.ib_ingest import IngestFailed, MarketStillOpen, fetch_and_archive_day
     from app.libs.post_trade_allocation.repository import PostTradeAllocationRepository
 
@@ -202,6 +227,13 @@ async def _pull2_validate_latest(
     settings = get_settings()
     backoff = getattr(settings, "ib_flex_retry_backoff_seconds", 900)
     mono = time_mod.monotonic() if now_mono is None else now_mono
+    remaining = rate_limit_remaining_seconds(now_mono=mono)
+    if remaining > 0:
+        logger.info(
+            "PTA scheduler: Pull 2 paused for IB Flex rate-limit cooldown (%ds remaining)",
+            int(remaining),
+        )
+        return None
     if not _backoff_elapsed(_last_pull2_attempt, target, mono, backoff):
         return None
     _last_pull2_attempt[target] = mono
@@ -217,6 +249,15 @@ async def _pull2_validate_latest(
         )
     except MarketStillOpen:
         logger.info("PTA scheduler: Pull 2 %s skipped — market still open", target)
+        return None
+    except FlexRateLimited as exc:
+        _last_pull2_attempt.pop(target, None)
+        logger.warning(
+            "PTA scheduler: Pull 2 hit IB Flex cooldown error on %s (%s); resetting pulls for %ds",
+            target,
+            exc,
+            int(exc.retry_after_seconds or 600),
+        )
         return None
     except FlexUnavailable:
         logger.warning("PTA scheduler: Pull 2 IB Flex unavailable for %s", target, exc_info=True)

@@ -17,9 +17,9 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.core import ib_ingest
+from app.core import flex_query, ib_ingest
 from app.core.database import Base
-from app.core.flex_query import FlexUnavailable
+from app.core.flex_query import FlexRateLimited, FlexUnavailable
 from app.libs.post_trade_allocation import scheduler as sched
 from app.libs.post_trade_allocation.repository import PostTradeAllocationRepository
 
@@ -31,9 +31,11 @@ _HKT = ZoneInfo("Asia/Hong_Kong")
 def _reset_backoff_state():
     sched._last_pull1_attempt.clear()
     sched._last_pull2_attempt.clear()
+    flex_query.reset_rate_limit_cooldown()
     yield
     sched._last_pull1_attempt.clear()
     sched._last_pull2_attempt.clear()
+    flex_query.reset_rate_limit_cooldown()
 
 
 @pytest.fixture
@@ -379,3 +381,89 @@ def test_run_scheduled_skips_document_watcher_when_disabled(monkeypatch):
 
     asyncio.run(sched._run_scheduled(datetime(2026, 6, 9, 12, 0, tzinfo=timezone.utc)))
     assert calls == ["pull1", "pull2"]
+
+
+def test_pull1_1018_rate_limit_halts_loop_and_resumes_after_10_minutes(monkeypatch):
+    day1 = date(2026, 6, 1)
+    day2 = date(2026, 6, 2)
+    window = [day1, day2]
+    now_et = datetime(2026, 6, 2, 19, 30, tzinfo=_ET)
+
+    calls: list[date] = []
+    rate_limit_once = [True]
+
+    monkeypatch.setattr(
+        "app.core.config.get_settings",
+        lambda: _fake_settings(ib_flex_retry_backoff_seconds=900),
+    )
+    monkeypatch.setattr(ib_ingest, "archived_days", lambda: [])
+
+    def _fake_fetch(day, *, now=None, query_id_override=None, overwrite_only_if_changed=False):
+        calls.append(day)
+        if rate_limit_once[0]:
+            rate_limit_once[0] = False
+            flex_query._trigger_rate_limit_cooldown(cooldown_seconds=600, now_mono=1000.0)
+            raise FlexRateLimited("1018: Too many requests", retry_after_seconds=600.0)
+        return True
+
+    monkeypatch.setattr(ib_ingest, "fetch_and_archive_day", _fake_fetch)
+
+    # First tick hits 1018 on day1 -> stops before day2 and does NOT leave day1 in 15m backoff.
+    res1 = asyncio.run(sched._pull1_missing_xmls(window, now_et, now_mono=1000.0))
+    assert res1 == [day1]
+    assert calls == [day1]
+    assert day1 not in sched._last_pull1_attempt
+
+    # During the 10-minute cooldown (t=1599): paused completely, zero calls.
+    res2 = asyncio.run(sched._pull1_missing_xmls(window, now_et, now_mono=1599.0))
+    assert res2 == []
+    assert calls == [day1]
+
+    # At t=1600 (exactly 10 minutes later): resumes immediately from day1 and completes both days.
+    res3 = asyncio.run(sched._pull1_missing_xmls(window, now_et, now_mono=1600.0))
+    assert res3 == [day1, day2]
+    assert calls == [day1, day1, day2]
+
+
+def test_pull2_1018_rate_limit_clears_backoff_and_skips_during_cooldown(
+    monkeypatch, db_session_factory
+):
+    monday = date(2026, 6, 8)
+    window = [monday]
+
+    monkeypatch.setattr(sched, "PTA_VALIDATION_TIME", "19:30")
+    monkeypatch.setattr(sched, "PTA_VALIDATION_TZ", "Asia/Hong_Kong")
+    monkeypatch.setattr(
+        "app.core.config.get_settings",
+        lambda: _fake_settings(ib_flex_retry_backoff_seconds=900),
+    )
+
+    calls: list[date] = []
+    rate_limit_once = [True]
+
+    def _fake_fetch(day, *, now=None, query_id_override=None, overwrite_only_if_changed=False):
+        calls.append(day)
+        if rate_limit_once[0]:
+            rate_limit_once[0] = False
+            flex_query._trigger_rate_limit_cooldown(cooldown_seconds=600, now_mono=100.0)
+            raise FlexRateLimited("1018: Too many requests", retry_after_seconds=600.0)
+        return False
+
+    monkeypatch.setattr(ib_ingest, "fetch_and_archive_day", _fake_fetch)
+
+    tue_hkt = datetime(2026, 6, 9, 19, 35, tzinfo=_HKT)
+    tue_utc = tue_hkt.astimezone(timezone.utc)
+    tue_et = tue_hkt.astimezone(_ET)
+
+    # First attempt hits 1018 -> cleared from _last_pull2_attempt, validated_at unset.
+    assert asyncio.run(sched._pull2_validate_latest(window, tue_utc, tue_et, now_mono=100.0)) is None
+    assert calls == [monday]
+    assert monday not in sched._last_pull2_attempt
+
+    # Inside 10-minute cooldown (t=699): skipped.
+    assert asyncio.run(sched._pull2_validate_latest(window, tue_utc, tue_et, now_mono=699.0)) is None
+    assert calls == [monday]
+
+    # At t=700 (10 minutes later): resumes immediately (does not wait 15m) and succeeds.
+    assert asyncio.run(sched._pull2_validate_latest(window, tue_utc, tue_et, now_mono=700.0)) == monday
+    assert calls == [monday, monday]

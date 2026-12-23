@@ -37,6 +37,20 @@ logger = logging.getLogger(__name__)
 
 _DATE_LEN = len("YYYYMMDD")
 _FLEX_ENV_LOCK = threading.Lock()
+_RATE_LIMIT_LOCK = threading.Lock()
+_rate_limited_until: float = 0.0
+# IB Flex Web Service transient / rate-limit error codes that pause pulls for 10m:
+# 1018: Too many requests
+# 1019: Statement generation in progress
+# 1021: Statement could not be retrieved at this time
+# 1025: Too many failed attempts
+_IB_COOLDOWN_ERROR_CODES = frozenset({"1018", "1019", "1021", "1025"})
+
+
+def _is_cooldown_error_code(value: str) -> bool:
+    return value in _IB_COOLDOWN_ERROR_CODES or any(
+        value.startswith(f"{code}:") for code in _IB_COOLDOWN_ERROR_CODES
+    )
 
 
 class FlexRows(NamedTuple):
@@ -46,6 +60,43 @@ class FlexRows(NamedTuple):
 
 class FlexUnavailable(RuntimeError):
     """Flex could not be read: unconfigured, unreachable, or malformed."""
+
+
+class FlexRateLimited(FlexUnavailable):
+    """IB Flex Web Service returned a cooldown error code (1018, 1019, 1021, 1025)."""
+
+    def __init__(self, message: str, *, retry_after_seconds: float | None = None) -> None:
+        super().__init__(message)
+        self.retry_after_seconds = retry_after_seconds
+
+
+def rate_limit_remaining_seconds(now_mono: float | None = None) -> float:
+    """Seconds remaining in the global IB Flex 1018 cooldown (0.0 when clear)."""
+    now = time.monotonic() if now_mono is None else now_mono
+    with _RATE_LIMIT_LOCK:
+        return max(0.0, _rate_limited_until - now)
+
+
+def _trigger_rate_limit_cooldown(
+    cooldown_seconds: int | None = None,
+    now_mono: float | None = None,
+) -> float:
+    """Start or extend the global IB Flex 1018 cooldown (default 10 minutes)."""
+    global _rate_limited_until
+    if cooldown_seconds is None:
+        cooldown_seconds = getattr(get_settings(), "ib_flex_rate_limit_cooldown_seconds", 600)
+    now = time.monotonic() if now_mono is None else now_mono
+    cooldown = max(0.0, float(cooldown_seconds))
+    with _RATE_LIMIT_LOCK:
+        _rate_limited_until = max(_rate_limited_until, now + cooldown)
+        return max(0.0, _rate_limited_until - now)
+
+
+def reset_rate_limit_cooldown() -> None:
+    """Clear the global IB Flex 1018 cooldown (primarily for tests)."""
+    global _rate_limited_until
+    with _RATE_LIMIT_LOCK:
+        _rate_limited_until = 0.0
 
 
 class FlexFetcher(Protocol):
@@ -249,6 +300,13 @@ def _download_with_host_fallback(report: object, token: str, query_id: str) -> N
     """
     from ib_async.flexreport import FlexError
 
+    remaining = rate_limit_remaining_seconds()
+    if remaining > 0:
+        raise FlexRateLimited(
+            f"IB Flex rate-limit cooldown active ({int(remaining)}s remaining)",
+            retry_after_seconds=remaining,
+        )
+
     settings = get_settings()
     timeout = getattr(settings, "ib_flex_http_timeout_seconds", 30)
     max_poll_attempts = getattr(settings, "ib_flex_max_poll_attempts", 60)
@@ -269,8 +327,17 @@ def _download_with_host_fallback(report: object, token: str, query_id: str) -> N
         get_base = url_el.text
         logger.info("IB Flex statement is being prepared (ref=%s)...", code)
     else:
-        err_code = root.findtext("ErrorCode") or ""
-        err_msg = root.findtext("ErrorMessage") or ""
+        err_code = (root.findtext("ErrorCode") or "").strip()
+        err_msg = (root.findtext("ErrorMessage") or "").strip()
+        if _is_cooldown_error_code(err_code):
+            cooldown = _trigger_rate_limit_cooldown()
+            logger.warning(
+                "IB Flex SendRequest hit cooldown error (%s); pausing Flex pulls for %ds: %s",
+                err_code,
+                int(cooldown),
+                err_msg,
+            )
+            raise FlexRateLimited(f"{err_code}: {err_msg}", retry_after_seconds=cooldown)
         raise FlexError(f"{err_code}: {err_msg}")
 
     fallback_base = _rewrite_url_host(get_base, send_host)
@@ -300,9 +367,38 @@ def _download_with_host_fallback(report: object, token: str, query_id: str) -> N
                 raise
         data = resp.read()
         stmt_root = ET.fromstring(data)
+        stmt_status = (stmt_root.findtext("Status") or "").strip()
+        if stmt_status == "Fail":
+            err_code = (stmt_root.findtext("ErrorCode") or "").strip()
+            err_msg = (stmt_root.findtext("ErrorMessage") or "").strip()
+            if _is_cooldown_error_code(err_code):
+                cooldown = _trigger_rate_limit_cooldown()
+                logger.warning(
+                    "IB Flex GetStatement hit cooldown error (%s); pausing Flex pulls for %ds: %s",
+                    err_code,
+                    int(cooldown),
+                    err_msg,
+                )
+                raise FlexRateLimited(f"{err_code}: {err_msg}", retry_after_seconds=cooldown)
+            if err_msg.startswith("Statement generation in progress"):
+                logger.info(
+                    "IB Flex statement still generating (attempt %d/%d)...",
+                    attempt + 1,
+                    max_poll_attempts,
+                )
+                continue
+            raise FlexError(f"{err_code}: {err_msg}")
         if len(stmt_root) and stmt_root[0].tag == "code":
-            msg = stmt_root[0].text
-            if msg and msg.startswith("Statement generation in progress"):
+            msg = (stmt_root[0].text or "").strip()
+            if _is_cooldown_error_code(msg):
+                cooldown = _trigger_rate_limit_cooldown()
+                logger.warning(
+                    "IB Flex GetStatement hit cooldown error (%s); pausing Flex pulls for %ds",
+                    msg,
+                    int(cooldown),
+                )
+                raise FlexRateLimited(msg, retry_after_seconds=cooldown)
+            if msg.startswith("Statement generation in progress"):
                 logger.info(
                     "IB Flex statement still generating (attempt %d/%d)...",
                     attempt + 1,
@@ -379,6 +475,13 @@ def download_day(
         raise FlexUnavailable(
             "ib_async is not installed — required for ib_flex_transport=live"
         ) from exc
+
+    remaining = rate_limit_remaining_seconds()
+    if remaining > 0:
+        raise FlexRateLimited(
+            f"IB Flex rate-limit cooldown active ({int(remaining)}s remaining)",
+            retry_after_seconds=remaining,
+        )
 
     try:
         return _download_flex_report.__wrapped__(FlexReport, token, query_id, day, 0)

@@ -64,6 +64,7 @@ class Settings(BaseSettings):
     ib_flex_validation_query_id: str | None = None
     ib_flex_cache_ttl_seconds: int = 900
     ib_flex_retry_backoff_seconds: int = 900
+    ib_flex_rate_limit_cooldown_seconds: int = 600
     ib_flex_http_timeout_seconds: int = 30
     ib_flex_max_poll_attempts: int = 60
     # ET cash-session window. Same-day Flex ingest is refused only while the

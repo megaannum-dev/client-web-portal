@@ -5,9 +5,18 @@ from __future__ import annotations
 import os
 from datetime import date
 
+import pytest
+
 from app.core import flex_query
 
 BASE = "https://example.test/flex?"
+
+
+@pytest.fixture(autouse=True)
+def _reset_rate_limit():
+    flex_query.reset_rate_limit_cooldown()
+    yield
+    flex_query.reset_rate_limit_cooldown()
 
 
 def _row(**fields: str) -> object:
@@ -183,3 +192,114 @@ def test_download_falls_back_to_send_host_on_dns_error(monkeypatch) -> None:
         "ndcdyn.interactivebrokers.com",
     ]
     assert report.data == b"<FlexQueryResponse><FlexStatements/></FlexQueryResponse>"
+
+
+@pytest.mark.parametrize("error_code", ["1018", "1019", "1021", "1025"])
+def test_getstatement_cooldown_codes_trigger_10min_cooldown(monkeypatch, error_code: str) -> None:
+    """ErrorCodes 1018/1019/1021/1025 on /GetStatement raise FlexRateLimited and block for 600s."""
+    import io
+    import types
+
+    class StubFlexReport:
+        def __init__(self, token=None, query_id=None) -> None:
+            self.data = b""
+            self.root = None
+
+        def get_url(self) -> str:
+            return "https://ndcdyn.interactivebrokers.com/AccountManagement/FlexWebService/SendRequest?"
+
+        def download(self, token, query_id) -> None:
+            raise AssertionError("should use _download_with_host_fallback")
+
+    clock = [1000.0]
+    monkeypatch.setattr(flex_query.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(flex_query.time, "sleep", lambda _s: None)
+    flex_mod = types.ModuleType("ib_async.flexreport")
+    flex_mod.FlexError = RuntimeError
+    monkeypatch.setitem(__import__("sys").modules, "ib_async.flexreport", flex_mod)
+
+    seen_urls: list[str] = []
+    return_error = [True]
+
+    def fake_urlopen(url: str, timeout=None):
+        seen_urls.append(url)
+        if "SendRequest" in url:
+            return io.BytesIO(
+                b"<FlexStatementResponse>"
+                b"<Status>Success</Status>"
+                b"<ReferenceCode>REF1018</ReferenceCode>"
+                b"<Url>https://ndcdyn.interactivebrokers.com/AccountManagement/FlexWebService/GetStatement</Url>"
+                b"</FlexStatementResponse>"
+            )
+        if return_error[0]:
+            return io.BytesIO(
+                (
+                    "<FlexStatementResponse>"
+                    "<Status>Fail</Status>"
+                    f"<ErrorCode>{error_code}</ErrorCode>"
+                    "<ErrorMessage>Transient / rate-limit error.</ErrorMessage>"
+                    "</FlexStatementResponse>"
+                ).encode()
+            )
+        return io.BytesIO(b"<FlexQueryResponse><FlexStatements/></FlexQueryResponse>")
+
+    monkeypatch.setattr(flex_query, "urlopen", fake_urlopen)
+
+    with pytest.raises(flex_query.FlexRateLimited) as exc_info:
+        flex_query._download_flex_report.__wrapped__(StubFlexReport, "tok", "qid", None, 0)
+    assert exc_info.value.retry_after_seconds == pytest.approx(600.0)
+    assert len(seen_urls) == 2
+
+    # 9m59s later: still in cooldown -> raises immediately with zero HTTP calls.
+    clock[0] = 1599.0
+    with pytest.raises(flex_query.FlexRateLimited):
+        flex_query._download_flex_report.__wrapped__(StubFlexReport, "tok", "qid", None, 0)
+    assert len(seen_urls) == 2
+
+    # Exactly 10m later: cooldown expired -> resumes and succeeds.
+    clock[0] = 1600.0
+    return_error[0] = False
+    report = flex_query._download_flex_report.__wrapped__(StubFlexReport, "tok", "qid", None, 0)
+    assert len(seen_urls) == 4
+    assert report.data == b"<FlexQueryResponse><FlexStatements/></FlexQueryResponse>"
+
+
+@pytest.mark.parametrize("error_code", ["1018", "1019", "1021", "1025"])
+def test_sendrequest_cooldown_codes_trigger_10min_cooldown(monkeypatch, error_code: str) -> None:
+    """ErrorCodes 1018/1019/1021/1025 on /SendRequest also trigger the 600s cooldown."""
+    import io
+    import types
+
+    class StubFlexReport:
+        def __init__(self, token=None, query_id=None) -> None:
+            self.data = b""
+            self.root = None
+
+        def get_url(self) -> str:
+            return "https://ndcdyn.interactivebrokers.com/AccountManagement/FlexWebService/SendRequest?"
+
+        def download(self, token, query_id) -> None:
+            raise AssertionError("should use _download_with_host_fallback")
+
+    clock = [2000.0]
+    monkeypatch.setattr(flex_query.time, "monotonic", lambda: clock[0])
+    flex_mod = types.ModuleType("ib_async.flexreport")
+    flex_mod.FlexError = RuntimeError
+    monkeypatch.setitem(__import__("sys").modules, "ib_async.flexreport", flex_mod)
+
+    def fake_urlopen(url: str, timeout=None):
+        return io.BytesIO(
+            (
+                "<FlexStatementResponse>"
+                "<Status>Fail</Status>"
+                f"<ErrorCode>{error_code}</ErrorCode>"
+                "<ErrorMessage>Transient / rate-limit error.</ErrorMessage>"
+                "</FlexStatementResponse>"
+            ).encode()
+        )
+
+    monkeypatch.setattr(flex_query, "urlopen", fake_urlopen)
+
+    with pytest.raises(flex_query.FlexRateLimited):
+        flex_query._download_flex_report.__wrapped__(StubFlexReport, "tok", "qid", None, 0)
+    assert flex_query.rate_limit_remaining_seconds(now_mono=2000.0) == pytest.approx(600.0)
