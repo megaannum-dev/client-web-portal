@@ -1,11 +1,5 @@
-"""Units 9 (fix: catch-up fire condition) and 10 (feat: IB ingest before the
-allocation run) of the PTA scheduler, branch pta-revival-live-ib.
-
-Pins the pure decision helpers (`_should_fire`, `_ingest_days`) without
-sleeping, and `_run_scheduled`'s call order without hitting a real DB or
-network. `_ingest_days` reads the archive's filenames via
-`ib_ingest.archived_days()`, so its tests fake the `get_storage` it calls
-rather than touching the real filesystem.
+"""Tests for PTA Scheduler Pull 1 (missing XML + backoff), Pull 2 (T+1 19:30 HKT
+validation including Saturday for Friday), and Archive Watcher ordering.
 
 Run: .venv/Scripts/python.exe -m pytest -q \
     tests/libs/post_trade_allocation/test_be9_be10_scheduler_catchup_ingest.py
@@ -14,15 +8,62 @@ Run: .venv/Scripts/python.exe -m pytest -q \
 from __future__ import annotations
 
 import asyncio
-from datetime import date, datetime
+from datetime import date, datetime, time, timezone
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
 
-from app.core import ib_ingest, storage
+from app.core import flex_query, ib_ingest
+from app.core.database import Base
+from app.core.flex_query import FlexRateLimited, FlexUnavailable
 from app.libs.post_trade_allocation import scheduler as sched
+from app.libs.post_trade_allocation.repository import PostTradeAllocationRepository
 
-_TZ = ZoneInfo("America/New_York")
+_ET = ZoneInfo("America/New_York")
+_HKT = ZoneInfo("Asia/Hong_Kong")
+
+
+@pytest.fixture(autouse=True)
+def _reset_backoff_state():
+    sched._last_pull1_attempt.clear()
+    sched._last_pull2_attempt.clear()
+    flex_query.reset_rate_limit_cooldown()
+    yield
+    sched._last_pull1_attempt.clear()
+    sched._last_pull2_attempt.clear()
+    flex_query.reset_rate_limit_cooldown()
+
+
+@pytest.fixture
+def db_session_factory(monkeypatch):
+    engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine, expire_on_commit=False)
+
+    import app.core.database as db_module
+
+    monkeypatch.setattr(db_module, "SessionLocal", Session)
+    return Session
+
+
+def _fake_settings(**overrides):
+    defaults = {
+        "ib_flex_retry_backoff_seconds": 900,
+        "ib_flex_validation_query_id": "VAL-QID-99",
+        "pta_lookback_period": "month",
+        "ib_after_market": time(18, 0),
+        "pta_anchor_date": None,
+    }
+    defaults.update(overrides)
+    return SimpleNamespace(**defaults)
 
 
 def test_pta_scheduler_does_not_host_activity_ingest():
@@ -30,295 +71,399 @@ def test_pta_scheduler_does_not_host_activity_ingest():
     assert not hasattr(sched, "_ingest_activity_window")
 
 
-def _at(y, m, d, hh, mm):
-    return datetime(y, m, d, hh, mm, tzinfo=_TZ)
+def test_parse_helpers():
+    assert sched._parse_hm("19:30") == (19, 30)
+    assert sched._parse_hm(" 06:05 ") == (6, 5)
+    assert sched._parse_anchor_date(None) is None
+    assert sched._parse_anchor_date("  ") is None
+    assert sched._parse_anchor_date("20260605") == date(2026, 6, 5)
+    assert sched._parse_anchor_date("2026-06-05") == date(2026, 6, 5)
 
 
-# --- Unit 9: _should_fire ---------------------------------------------------
+def test_validation_window_start_utc(monkeypatch):
+    monkeypatch.setattr(sched, "PTA_VALIDATION_TIME", "19:30")
+    monkeypatch.setattr(sched, "PTA_VALIDATION_TZ", "Asia/Hong_Kong")
+    # 2026-06-06 10:00 HKT is 02:00 UTC; 19:30 HKT is 11:30 UTC.
+    now_utc = datetime(2026, 6, 6, 2, 0, tzinfo=timezone.utc)
+    assert sched._validation_window_start_utc(now_utc) == datetime(
+        2026, 6, 6, 11, 30, tzinfo=timezone.utc
+    )
 
 
-def test_should_fire_false_before_target_time(monkeypatch):
-    monkeypatch.setattr(sched, "_TARGET_H", 18)
-    monkeypatch.setattr(sched, "_TARGET_M", 0)
-    monkeypatch.setattr(sched, "PTA_SCHEDULER_DAYS", {"WED"})
-    assert sched._should_fire(_at(2026, 6, 3, 17, 59), None) is False
+# --- Pull 1: missing XMLs + monotonic backoff ---------------------------------
 
 
-def test_should_fire_true_at_target_time_on_enabled_weekday(monkeypatch):
-    monkeypatch.setattr(sched, "_TARGET_H", 18)
-    monkeypatch.setattr(sched, "_TARGET_M", 0)
-    monkeypatch.setattr(sched, "PTA_SCHEDULER_DAYS", {"WED"})
-    assert sched._should_fire(_at(2026, 6, 3, 18, 0), None) is True
+def test_pull1_skips_archived_days_and_retries_only_after_backoff(monkeypatch):
+    day_done = date(2026, 6, 1)
+    day_miss = date(2026, 6, 2)
+    window = [day_done, day_miss]
+    now_et = datetime(2026, 6, 2, 19, 30, tzinfo=_ET)  # 2026-06-03 07:30 HKT (>= 07:00 HKT)
+
+    calls: list[date] = []
+    should_fail = True
+
+    monkeypatch.setattr("app.core.config.get_settings", lambda: _fake_settings(ib_flex_retry_backoff_seconds=900))
+    monkeypatch.setattr(ib_ingest, "archived_days", lambda: [day_done])
+
+    def _fake_fetch(day, *, now=None, query_id_override=None, overwrite_only_if_changed=False):
+        calls.append(day)
+        if should_fail:
+            raise FlexUnavailable("IB down")
+        return True
+
+    monkeypatch.setattr(ib_ingest, "fetch_and_archive_day", _fake_fetch)
+
+    # First attempt at t=1000 fails.
+    res1 = asyncio.run(sched._pull1_missing_xmls(window, now_et, now_mono=1000.0))
+    assert res1 == [day_miss]
+    assert calls == [day_miss]
+
+    # Within backoff window (t=1899 < 1000+900): skipped.
+    res2 = asyncio.run(sched._pull1_missing_xmls(window, now_et, now_mono=1899.0))
+    assert res2 == []
+    assert calls == [day_miss]
+
+    # Once backoff elapses (t=1900): retried and succeeds, clearing backoff entry.
+    should_fail = False
+    res3 = asyncio.run(sched._pull1_missing_xmls(window, now_et, now_mono=1900.0))
+    assert res3 == [day_miss]
+    assert calls == [day_miss, day_miss]
+    assert day_miss not in sched._last_pull1_attempt
 
 
-def test_should_fire_false_once_fired_today(monkeypatch):
-    monkeypatch.setattr(sched, "_TARGET_H", 18)
-    monkeypatch.setattr(sched, "_TARGET_M", 0)
-    monkeypatch.setattr(sched, "PTA_SCHEDULER_DAYS", {"WED"})
-    now = _at(2026, 6, 3, 18, 5)
-    assert sched._should_fire(now, now.strftime("%Y-%m-%d")) is False
+# --- Pull 2: T+1 validation window (incl. Saturday for Friday) ----------------
 
 
-def test_should_fire_false_on_disabled_weekday(monkeypatch):
-    monkeypatch.setattr(sched, "_TARGET_H", 18)
-    monkeypatch.setattr(sched, "_TARGET_M", 0)
-    monkeypatch.setattr(sched, "PTA_SCHEDULER_DAYS", {"MON", "TUE", "WED", "THU", "FRI"})
-    # 2026-06-06 is a Saturday.
-    assert sched._should_fire(_at(2026, 6, 6, 18, 0), None) is False
+def test_pull2_waits_until_validation_time_on_t_plus_1(monkeypatch, db_session_factory):
+    # 2026-06-08 is Monday, 2026-06-09 is Tuesday.
+    monday = date(2026, 6, 8)
+    window = [monday]
 
+    monkeypatch.setattr(sched, "PTA_VALIDATION_TIME", "19:30")
+    monkeypatch.setattr(sched, "PTA_VALIDATION_TZ", "Asia/Hong_Kong")
+    monkeypatch.setattr("app.core.config.get_settings", lambda: _fake_settings())
 
-def test_should_fire_true_on_drift_past_target_minute(monkeypatch):
-    """Regression for the exact-minute bug: a tick that observes 19:01 (past
-    an 18:00 target, having skipped it due to a slow prior tick) must still
-    fire when the day hasn't fired yet."""
-    monkeypatch.setattr(sched, "_TARGET_H", 18)
-    monkeypatch.setattr(sched, "_TARGET_M", 0)
-    monkeypatch.setattr(sched, "PTA_SCHEDULER_DAYS", {"WED"})
-    assert sched._should_fire(_at(2026, 6, 3, 19, 1), None) is True
+    calls = []
+    monkeypatch.setattr(
+        ib_ingest,
+        "fetch_and_archive_day",
+        lambda *a, **kw: calls.append((a, kw)) or True,
+    )
 
-
-def test_should_fire_false_on_et_weekend_even_if_that_day_is_enabled(monkeypatch):
-    monkeypatch.setattr(sched, "_TARGET_H", 18)
-    monkeypatch.setattr(sched, "_TARGET_M", 0)
-    monkeypatch.setattr(sched, "PTA_SCHEDULER_DAYS", {"MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"})
-    assert sched._should_fire(_at(2026, 6, 6, 18, 0), None) is False
-    assert sched._should_fire(_at(2026, 6, 7, 18, 0), None) is False
-
-
-def test_should_fire_false_on_us_holiday_even_on_an_enabled_weekday(monkeypatch):
-    monkeypatch.setattr(sched, "_TARGET_H", 18)
-    monkeypatch.setattr(sched, "_TARGET_M", 0)
-    monkeypatch.setattr(sched, "PTA_SCHEDULER_DAYS", {"THU", "FRI"})
-    # 2026-01-01 is a Thursday and a US holiday.
-    assert sched._should_fire(_at(2026, 1, 1, 18, 0), None) is False
-
-
-def test_should_fire_uses_the_eastern_date_when_the_clock_zone_differs(monkeypatch):
-    monkeypatch.setattr(sched, "_TARGET_H", 18)
-    monkeypatch.setattr(sched, "_TARGET_M", 0)
-    monkeypatch.setattr(sched, "PTA_SCHEDULER_DAYS", {"FRI"})
-    # Friday 22:00 Pacific is already Saturday in New York, so the ET date blocks it.
-    pacific = datetime(2026, 1, 2, 22, 0, tzinfo=ZoneInfo("America/Los_Angeles"))
-    assert sched._should_fire(pacific, None) is False
-
-
-# --- Unit 10 (rework): _ingest_days gap fill ---------------------------------
-
-
-def _fake_archive(monkeypatch, days: list[date]) -> None:
-    """Fake the IB_FLEX bucket so `list("trade-confirm")` yields one archived
-    file per day (plus a non-statement file that must be ignored)."""
-    files = [
-        storage.StoredFile(
-            key=f"trade-confirm/{d:%Y-%m}/ib_trades_{d:%Y%m%d}.xml",
-            filename=f"ib_trades_{d:%Y%m%d}.xml",
-            size_bytes=813, modified_at=None, category=f"{d:%Y-%m}",
+    # Tuesday 19:29 HKT -> too early.
+    before = datetime(2026, 6, 9, 19, 29, tzinfo=_HKT)
+    res = asyncio.run(
+        sched._pull2_validate_latest(
+            window, before.astimezone(timezone.utc), before.astimezone(_ET), now_mono=100.0
         )
-        for d in days
-    ] + [storage.StoredFile("trade-confirm/README.txt", "README.txt", 1, None, None)]
-
-    class _Storage:
-        def list(self, subdir: str) -> list:
-            return list(files)
-
-    monkeypatch.setattr(ib_ingest, "get_storage", lambda bucket: _Storage())
+    )
+    assert res is None
+    assert calls == []
 
 
-def test_ingest_days_fills_missing_weekday_but_skips_weekends(monkeypatch):
-    # Newest archived date is Friday 2026-06-05; today is Wednesday 2026-06-10.
-    # Sat 6/6 and Sun 6/7 are not gaps (D2: weekends are never expected).
-    _fake_archive(monkeypatch, [date(2026, 6, 5)])
-    today = date(2026, 6, 10)
-    assert sched._ingest_days(today) == [
-        date(2026, 6, 8),  # Monday, missing -> fetched
-        date(2026, 6, 9),  # Tuesday, missing -> fetched
-        date(2026, 6, 10),  # today, fetched unconditionally
-    ]
+def test_pull2_fires_on_saturday_hkt_for_friday_and_stamps_validated_at(
+    monkeypatch, db_session_factory
+):
+    # 2026-06-05 is Friday; Saturday 2026-06-06 19:30 HKT = 07:30 ET Saturday.
+    friday = date(2026, 6, 5)
+    window = [date(2026, 6, 4), friday]
 
-
-def test_ingest_days_today_always_included_even_if_already_archived(monkeypatch):
-    today = date(2026, 6, 10)
-    _fake_archive(monkeypatch, [today])
-    assert sched._ingest_days(today) == [today]  # no duplicate, still re-fetched
-
-
-def test_ingest_days_empty_archive_returns_just_today(monkeypatch):
-    """Fresh install: no archived files -- max([]) would raise
-    ValueError if not guarded. No archive means no gap to fill."""
-    _fake_archive(monkeypatch, [])
-    today = date(2026, 6, 10)
-    assert sched._ingest_days(today) == [today]
-
-
-def test_ingest_days_does_not_refetch_archived_empty_statements(monkeypatch):
-    """The 2026-09-25 regression: 09-16..09-23 were archived but empty, and
-    the gap fill re-downloaded all of them because it asked "which days have
-    trades" instead of "which days have a file". A file is enough."""
-    archived = [date(2026, 9, d) for d in (15, 16, 17, 18, 21, 22, 23)]
-    _fake_archive(monkeypatch, archived)
-    assert sched._ingest_days(date(2026, 9, 24)) == [date(2026, 9, 24)]
-
-
-def test_ingest_days_refetches_missing_document_days_missing_from_archive(monkeypatch):
-    """A trading day with no PTA document and no statement file is re-fetched,
-    however far behind the newest archived day. One whose file is already
-    there is skipped -- the document run retries it without a fetch."""
-    _fake_archive(monkeypatch, [date(2026, 9, 1), date(2026, 9, 22)])
-    failed = {date(2025, 9, 23), date(2026, 8, 20), date(2026, 9, 1)}  # 2025-09-23: >1y, skipped
-    assert sched._ingest_days(date(2026, 9, 24), failed) == [
-        date(2026, 8, 20),  # FAILED + missing -> fetched, older than the archive's newest
-        date(2026, 9, 23),  # ordinary gap
-        date(2026, 9, 24),  # today
-    ]
-
-
-# --- Unit 10: _run_scheduled ordering ---------------------------------------
-
-
-def test_run_scheduled_ingests_before_allocation_run(monkeypatch):
-    monkeypatch.setattr(sched, "IB_INGEST_ENABLED", True)
-    monkeypatch.setattr(sched, "PTA_SCHEDULER_ENABLED", True)
+    monkeypatch.setattr(sched, "PTA_VALIDATION_TIME", "19:30")
+    monkeypatch.setattr(sched, "PTA_VALIDATION_TZ", "Asia/Hong_Kong")
+    monkeypatch.setattr(
+        "app.core.config.get_settings",
+        lambda: _fake_settings(ib_flex_validation_query_id="VAL-QID-99"),
+    )
 
     calls = []
 
-    async def _fake_ingest_window(today):
-        calls.append(("ingest", today))
+    def _fake_fetch(day, *, now=None, query_id_override=None, overwrite_only_if_changed=False):
+        calls.append((day, query_id_override, overwrite_only_if_changed))
+        return True
 
-    monkeypatch.setattr(sched, "_ingest_window", _fake_ingest_window)
+    monkeypatch.setattr(ib_ingest, "fetch_and_archive_day", _fake_fetch)
 
-    class _FakeSession:
-        def rollback(self):
-            pass
+    sat_hkt = datetime(2026, 6, 6, 19, 30, tzinfo=_HKT)
+    sat_utc = sat_hkt.astimezone(timezone.utc)
+    sat_et = sat_hkt.astimezone(_ET)
 
-        def close(self):
-            calls.append(("db_close",))
+    res1 = asyncio.run(sched._pull2_validate_latest(window, sat_utc, sat_et, now_mono=100.0))
+    assert res1 == friday
+    assert calls == [(friday, "VAL-QID-99", True)]
 
-    monkeypatch.setattr("app.core.database.SessionLocal", lambda: _FakeSession())
+    # validated_at persisted in DB.
+    db = db_session_factory()
+    try:
+        state = PostTradeAllocationRepository(db).get_sync_state(friday)
+        assert state is not None
+        assert state.validated_at == sat_utc.replace(tzinfo=None)
+    finally:
+        db.close()
 
-    class _FakeService:
-        def __init__(self, db):
-            pass
-
-        def run(self, trigger=None, actor=None):
-            calls.append(("run",))
-
-    monkeypatch.setattr(
-        "app.libs.post_trade_allocation.service.PostTradeAllocationService", _FakeService
+    # Subsequent tick on Saturday or Sunday is skipped (even past backoff).
+    res2 = asyncio.run(
+        sched._pull2_validate_latest(window, sat_utc, sat_et, now_mono=5000.0)
     )
+    assert res2 is None
+    assert len(calls) == 1
 
-    asyncio.run(sched._run_scheduled())
+    sun_hkt = datetime(2026, 6, 7, 12, 0, tzinfo=_HKT)
+    res3 = asyncio.run(
+        sched._pull2_validate_latest(
+            window, sun_hkt.astimezone(timezone.utc), sun_hkt.astimezone(_ET), now_mono=9000.0
+        )
+    )
+    assert res3 is None
+    assert len(calls) == 1
 
-    kinds = [c[0] for c in calls]
-    assert kinds.index("ingest") < kinds.index("run")
 
+def test_pull2_retries_after_backoff_without_stamping_on_failure(
+    monkeypatch, db_session_factory
+):
+    monday = date(2026, 6, 8)
+    window = [monday]
 
-def test_run_scheduled_still_runs_allocation_when_ingest_raises(monkeypatch):
-    """An ingest failure must never block the allocation run (per the
-    module docstring / unit 10 spec)."""
-    monkeypatch.setattr(sched, "IB_INGEST_ENABLED", True)
-    monkeypatch.setattr(sched, "PTA_SCHEDULER_ENABLED", True)
+    monkeypatch.setattr(sched, "PTA_VALIDATION_TIME", "19:30")
+    monkeypatch.setattr(sched, "PTA_VALIDATION_TZ", "Asia/Hong_Kong")
+    monkeypatch.setattr(
+        "app.core.config.get_settings",
+        lambda: _fake_settings(ib_flex_retry_backoff_seconds=900),
+    )
 
     calls = []
+    should_fail = True
 
-    async def _boom(today):
-        calls.append(("ingest_attempted",))
-        raise RuntimeError("boom")
+    def _fake_fetch(day, *, now=None, query_id_override=None, overwrite_only_if_changed=False):
+        calls.append(day)
+        if should_fail:
+            raise FlexUnavailable("timeout")
+        return False
 
-    # _run_scheduled itself doesn't try/except _ingest_window -- that
-    # responsibility lives one level down, inside _ingest_window's per-day
-    # try/except. Simulate the contract _run_scheduled relies on: an ingest
-    # error is swallowed before _run_scheduled's own control flow continues.
-    async def _swallowing_ingest_window(today):
-        try:
-            await _boom(today)
-        except RuntimeError:
-            pass
+    monkeypatch.setattr(ib_ingest, "fetch_and_archive_day", _fake_fetch)
 
-    monkeypatch.setattr(sched, "_ingest_window", _swallowing_ingest_window)
+    tue_hkt = datetime(2026, 6, 9, 19, 35, tzinfo=_HKT)
+    tue_utc = tue_hkt.astimezone(timezone.utc)
+    tue_et = tue_hkt.astimezone(_ET)
 
-    class _FakeSession:
-        def rollback(self):
-            pass
+    # First attempt fails; validated_at remains unset.
+    res1 = asyncio.run(sched._pull2_validate_latest(window, tue_utc, tue_et, now_mono=100.0))
+    assert res1 is None
+    assert calls == [monday]
 
-        def close(self):
-            pass
+    db = db_session_factory()
+    try:
+        assert PostTradeAllocationRepository(db).get_sync_state(monday) is None
+    finally:
+        db.close()
 
-    monkeypatch.setattr("app.core.database.SessionLocal", lambda: _FakeSession())
+    # Inside backoff window: skipped.
+    res2 = asyncio.run(sched._pull2_validate_latest(window, tue_utc, tue_et, now_mono=999.0))
+    assert res2 is None
+    assert calls == [monday]
 
-    class _FakeService:
-        def __init__(self, db):
-            pass
+    # After backoff elapses: succeeds even with changed=False and stamps validated_at.
+    should_fail = False
+    res3 = asyncio.run(sched._pull2_validate_latest(window, tue_utc, tue_et, now_mono=1000.0))
+    assert res3 == monday
+    assert calls == [monday, monday]
 
-        def run(self, trigger=None, actor=None):
-            calls.append(("run",))
+    db = db_session_factory()
+    try:
+        state = PostTradeAllocationRepository(db).get_sync_state(monday)
+        assert state is not None
+        assert state.validated_at == tue_utc.replace(tzinfo=None)
+    finally:
+        db.close()
 
-    monkeypatch.setattr(
-        "app.libs.post_trade_allocation.service.PostTradeAllocationService", _FakeService
-    )
 
-    asyncio.run(sched._run_scheduled())
+# --- _run_scheduled ordering & resilience -------------------------------------
 
-    assert ("ingest_attempted",) in calls
-    assert ("run",) in calls
+
+def test_run_scheduled_runs_pull1_then_pull2_then_archive_watcher(monkeypatch):
+    monkeypatch.setattr(sched, "IB_INGEST_ENABLED", True)
+    monkeypatch.setattr(sched, "PTA_VALIDATION_ENABLED", True)
+    monkeypatch.setattr(sched, "PTA_SCHEDULER_ENABLED", True)
+    monkeypatch.setattr("app.core.config.get_settings", lambda: _fake_settings())
+
+    calls: list[str] = []
+
+    async def _fake_pull1(window, now_et):
+        calls.append("pull1")
+        return []
+
+    async def _fake_pull2(window, now_utc, now_et):
+        calls.append("pull2")
+        return None
+
+    async def _fake_docs(now_et):
+        calls.append("docs")
+
+    monkeypatch.setattr(sched, "_pull1_missing_xmls", _fake_pull1)
+    monkeypatch.setattr(sched, "_pull2_validate_latest", _fake_pull2)
+    monkeypatch.setattr(sched, "_run_documents", _fake_docs)
+
+    asyncio.run(sched._run_scheduled(datetime(2026, 6, 9, 12, 0, tzinfo=timezone.utc)))
+    assert calls == ["pull1", "pull2", "docs"]
+
+
+def test_pull1_failure_does_not_block_archive_watcher(monkeypatch):
+    monkeypatch.setattr(sched, "IB_INGEST_ENABLED", True)
+    monkeypatch.setattr(sched, "PTA_VALIDATION_ENABLED", False)
+    monkeypatch.setattr(sched, "PTA_SCHEDULER_ENABLED", True)
+    monkeypatch.setattr("app.core.config.get_settings", lambda: _fake_settings())
+    monkeypatch.setattr(ib_ingest, "archived_days", lambda: [])
+
+    def _boom_fetch(day, *, now=None, query_id_override=None, overwrite_only_if_changed=False):
+        raise RuntimeError("IB exploded")
+
+    monkeypatch.setattr(ib_ingest, "fetch_and_archive_day", _boom_fetch)
+
+    doc_calls = []
+
+    async def _fake_docs(now_et):
+        doc_calls.append(now_et)
+
+    monkeypatch.setattr(sched, "_run_documents", _fake_docs)
+
+    asyncio.run(sched._run_scheduled(datetime(2026, 6, 3, 22, 30, tzinfo=timezone.utc)))
+    assert len(doc_calls) == 1
 
 
 def test_run_scheduled_skips_ingest_when_disabled(monkeypatch):
     monkeypatch.setattr(sched, "IB_INGEST_ENABLED", False)
+    monkeypatch.setattr(sched, "PTA_VALIDATION_ENABLED", True)
     monkeypatch.setattr(sched, "PTA_SCHEDULER_ENABLED", True)
+    monkeypatch.setattr("app.core.config.get_settings", lambda: _fake_settings())
 
-    calls = []
+    calls: list[str] = []
 
-    async def _fake_ingest_window(today):
-        calls.append(("ingest", today))
+    async def _fake_pull1(window, now_et):
+        calls.append("pull1")
+        return []
 
-    monkeypatch.setattr(sched, "_ingest_window", _fake_ingest_window)
+    async def _fake_pull2(window, now_utc, now_et):
+        calls.append("pull2")
+        return None
 
-    class _FakeSession:
-        def rollback(self):
-            pass
+    async def _fake_docs(now_et):
+        calls.append("docs")
 
-        def close(self):
-            pass
+    monkeypatch.setattr(sched, "_pull1_missing_xmls", _fake_pull1)
+    monkeypatch.setattr(sched, "_pull2_validate_latest", _fake_pull2)
+    monkeypatch.setattr(sched, "_run_documents", _fake_docs)
 
-    monkeypatch.setattr("app.core.database.SessionLocal", lambda: _FakeSession())
-
-    class _FakeService:
-        def __init__(self, db):
-            pass
-
-        def run(self, trigger=None, actor=None):
-            calls.append(("run",))
-
-    monkeypatch.setattr(
-        "app.libs.post_trade_allocation.service.PostTradeAllocationService", _FakeService
-    )
-
-    asyncio.run(sched._run_scheduled())
-
-    assert calls == [("run",)]
+    asyncio.run(sched._run_scheduled(datetime(2026, 6, 9, 12, 0, tzinfo=timezone.utc)))
+    assert calls == ["docs"]
 
 
-def test_run_scheduled_skips_allocation_run_when_disabled(monkeypatch):
-    """An operator disabling PTA_SCHEDULER_ENABLED for a day must not stop
-    ingestion — this is _run_scheduled's own internal gate, separate from
-    start_scheduler's loop-level gate."""
+def test_run_scheduled_skips_document_watcher_when_disabled(monkeypatch):
     monkeypatch.setattr(sched, "IB_INGEST_ENABLED", True)
+    monkeypatch.setattr(sched, "PTA_VALIDATION_ENABLED", True)
     monkeypatch.setattr(sched, "PTA_SCHEDULER_ENABLED", False)
-    monkeypatch.setattr(sched, "IB_DIFFERENCE_ENABLED", False)
+    monkeypatch.setattr("app.core.config.get_settings", lambda: _fake_settings())
 
-    calls = []
+    calls: list[str] = []
 
-    async def _fake_ingest_window(today):
-        calls.append(("ingest", today))
+    async def _fake_pull1(window, now_et):
+        calls.append("pull1")
+        return []
 
-    monkeypatch.setattr(sched, "_ingest_window", _fake_ingest_window)
+    async def _fake_pull2(window, now_utc, now_et):
+        calls.append("pull2")
+        return None
 
     def _boom_session_local():
         raise AssertionError("allocation DB session must not open when PTA_SCHEDULER_ENABLED is False")
 
+    monkeypatch.setattr(sched, "_pull1_missing_xmls", _fake_pull1)
+    monkeypatch.setattr(sched, "_pull2_validate_latest", _fake_pull2)
     monkeypatch.setattr("app.core.database.SessionLocal", _boom_session_local)
 
-    asyncio.run(sched._run_scheduled())
+    asyncio.run(sched._run_scheduled(datetime(2026, 6, 9, 12, 0, tzinfo=timezone.utc)))
+    assert calls == ["pull1", "pull2"]
 
-    assert len(calls) == 1
-    assert calls[0][0] == "ingest"
+
+def test_pull1_1018_rate_limit_halts_loop_and_resumes_after_10_minutes(monkeypatch):
+    day1 = date(2026, 6, 1)
+    day2 = date(2026, 6, 2)
+    window = [day1, day2]
+    now_et = datetime(2026, 6, 2, 19, 30, tzinfo=_ET)
+
+    calls: list[date] = []
+    rate_limit_once = [True]
+
+    monkeypatch.setattr(
+        "app.core.config.get_settings",
+        lambda: _fake_settings(ib_flex_retry_backoff_seconds=900),
+    )
+    monkeypatch.setattr(ib_ingest, "archived_days", lambda: [])
+
+    def _fake_fetch(day, *, now=None, query_id_override=None, overwrite_only_if_changed=False):
+        calls.append(day)
+        if rate_limit_once[0]:
+            rate_limit_once[0] = False
+            flex_query._trigger_rate_limit_cooldown(cooldown_seconds=600, now_mono=1000.0)
+            raise FlexRateLimited("1018: Too many requests", retry_after_seconds=600.0)
+        return True
+
+    monkeypatch.setattr(ib_ingest, "fetch_and_archive_day", _fake_fetch)
+
+    # First tick hits 1018 on day1 -> stops before day2 and does NOT leave day1 in 15m backoff.
+    res1 = asyncio.run(sched._pull1_missing_xmls(window, now_et, now_mono=1000.0))
+    assert res1 == [day1]
+    assert calls == [day1]
+    assert day1 not in sched._last_pull1_attempt
+
+    # During the 10-minute cooldown (t=1599): paused completely, zero calls.
+    res2 = asyncio.run(sched._pull1_missing_xmls(window, now_et, now_mono=1599.0))
+    assert res2 == []
+    assert calls == [day1]
+
+    # At t=1600 (exactly 10 minutes later): resumes immediately from day1 and completes both days.
+    res3 = asyncio.run(sched._pull1_missing_xmls(window, now_et, now_mono=1600.0))
+    assert res3 == [day1, day2]
+    assert calls == [day1, day1, day2]
+
+
+def test_pull2_1018_rate_limit_clears_backoff_and_skips_during_cooldown(
+    monkeypatch, db_session_factory
+):
+    monday = date(2026, 6, 8)
+    window = [monday]
+
+    monkeypatch.setattr(sched, "PTA_VALIDATION_TIME", "19:30")
+    monkeypatch.setattr(sched, "PTA_VALIDATION_TZ", "Asia/Hong_Kong")
+    monkeypatch.setattr(
+        "app.core.config.get_settings",
+        lambda: _fake_settings(ib_flex_retry_backoff_seconds=900),
+    )
+
+    calls: list[date] = []
+    rate_limit_once = [True]
+
+    def _fake_fetch(day, *, now=None, query_id_override=None, overwrite_only_if_changed=False):
+        calls.append(day)
+        if rate_limit_once[0]:
+            rate_limit_once[0] = False
+            flex_query._trigger_rate_limit_cooldown(cooldown_seconds=600, now_mono=100.0)
+            raise FlexRateLimited("1018: Too many requests", retry_after_seconds=600.0)
+        return False
+
+    monkeypatch.setattr(ib_ingest, "fetch_and_archive_day", _fake_fetch)
+
+    tue_hkt = datetime(2026, 6, 9, 19, 35, tzinfo=_HKT)
+    tue_utc = tue_hkt.astimezone(timezone.utc)
+    tue_et = tue_hkt.astimezone(_ET)
+
+    # First attempt hits 1018 -> cleared from _last_pull2_attempt, validated_at unset.
+    assert asyncio.run(sched._pull2_validate_latest(window, tue_utc, tue_et, now_mono=100.0)) is None
+    assert calls == [monday]
+    assert monday not in sched._last_pull2_attempt
+
+    # Inside 10-minute cooldown (t=699): skipped.
+    assert asyncio.run(sched._pull2_validate_latest(window, tue_utc, tue_et, now_mono=699.0)) is None
+    assert calls == [monday]
+
+    # At t=700 (10 minutes later): resumes immediately (does not wait 15m) and succeeds.
+    assert asyncio.run(sched._pull2_validate_latest(window, tue_utc, tue_et, now_mono=700.0)) == monday
+    assert calls == [monday, monday]

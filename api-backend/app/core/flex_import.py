@@ -16,6 +16,8 @@ import csv
 import uuid
 import xml.etree.ElementTree as ET
 from collections import Counter
+from datetime import date
+from io import BytesIO
 from typing import BinaryIO, cast
 
 from sqlalchemy import Table, select, text
@@ -75,6 +77,56 @@ _SUMMARIES_TABLE: Table = cast(Table, SymbolSummary.__table__)
 _ORDERS_VALID = frozenset(_ORDERS_TABLE.columns.keys()) - {"id", "ingested_at"}
 _TRADES_VALID = frozenset(_TRADES_TABLE.columns.keys()) - {"id", "ingested_at"}
 _SUMMARIES_VALID = frozenset(_SUMMARIES_TABLE.columns.keys()) - {"id", "ingested_at"}
+
+
+class TradeXmlValidationError(ValueError):
+    """Raised when a Flex XML payload is not a valid TCF or AF trade statement."""
+
+
+def _local(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1]
+
+
+def validate_trade_xml(source: bytes | BinaryIO) -> tuple[str, list[dict[str, str]]]:
+    """Validate that `source` is a well-formed TCF or AF Flex trade statement.
+
+    Requires `<FlexQueryResponse type="TCF"|"AF">` and the corresponding trade
+    container (`<TradeConfirms>` for TCF, `<Trades>` for AF; empty containers
+    pass). Returns `(file_type, statement_headers)`.
+    """
+    stream = BytesIO(source) if isinstance(source, bytes) else source
+    try:
+        root = ET.parse(stream).getroot()
+    except ET.ParseError as exc:
+        raise TradeXmlValidationError("malformed Flex XML") from exc
+
+    if _local(root.tag) != "FlexQueryResponse":
+        raise TradeXmlValidationError(
+            f"root element is {_local(root.tag)!r}, expected 'FlexQueryResponse'"
+        )
+
+    file_type = root.attrib.get("type", "")
+    if file_type not in ("TCF", "AF"):
+        raise TradeXmlValidationError(
+            f"Unknown FlexQueryResponse type={file_type!r}. Expected 'AF' or 'TCF'."
+        )
+
+    has_container = False
+    statement_headers: list[dict[str, str]] = []
+    required_container = "TradeConfirms" if file_type == "TCF" else "Trades"
+    for el in root.iter():
+        tag = _local(el.tag)
+        if tag == required_container:
+            has_container = True
+        elif tag == "FlexStatement":
+            statement_headers.append(dict(el.attrib))
+
+    if not has_container:
+        raise TradeXmlValidationError(
+            f"{file_type} XML missing <{required_container}> container"
+        )
+
+    return file_type, statement_headers
 
 
 def detect_type(source: str | BinaryIO) -> str:
@@ -390,3 +442,95 @@ def load(
         len(fresh_trades), len(trade_rows) - len(fresh_trades),
         len(fresh_summaries), len(summary_rows) - len(fresh_summaries),
     )
+
+
+def _replace_day_on_conn(
+    conn,
+    day_str: str,
+    order_rows: list[dict[str, object]],
+    trade_rows: list[dict[str, object]],
+    summary_rows: list[dict[str, object]],
+    batch_size: int,
+) -> tuple[int, int, int, int, int, int]:
+    # Delete existing rows for this day in reverse FK/dependency order.
+    conn.execute(_SUMMARIES_TABLE.delete().where(_SUMMARIES_TABLE.c.tradeDate == day_str))
+    conn.execute(_TRADES_TABLE.delete().where(_TRADES_TABLE.c.tradeDate == day_str))
+    conn.execute(_ORDERS_TABLE.delete().where(_ORDERS_TABLE.c.tradeDate == day_str))
+
+    # Deduplicate against remaining cross-day keys so multi-day GTC orders
+    # sharing (orderID, accountId) with another day never hit IntegrityError.
+    existing_order_keys = _existing_keys(conn, _ORDERS_TABLE, ("orderID", "accountId"))
+    existing_trade_keys = _existing_keys(conn, _TRADES_TABLE, ("tradeID", "accountId"))
+    existing_summary_keys = _existing_keys(
+        conn,
+        _SUMMARIES_TABLE,
+        ("symbol", "tradeDate", "buySell", "accountId"),
+    )
+
+    fresh_orders = _dedupe_fresh(
+        order_rows,
+        lambda r: (r.get("orderID"), r.get("accountId")),
+        existing_order_keys,
+    )
+    fresh_trades = _dedupe_fresh(
+        trade_rows,
+        lambda r: (r.get("tradeID"), r.get("accountId")),
+        existing_trade_keys,
+    )
+    fresh_summaries = _dedupe_fresh(
+        summary_rows,
+        lambda r: (
+            r.get("symbol"),
+            r.get("tradeDate"),
+            r.get("buySell"),
+            r.get("accountId"),
+        ),
+        existing_summary_keys,
+    )
+
+    for start in range(0, len(fresh_orders), batch_size):
+        conn.execute(_ORDERS_TABLE.insert(), fresh_orders[start : start + batch_size])
+    for start in range(0, len(fresh_trades), batch_size):
+        conn.execute(_TRADES_TABLE.insert(), fresh_trades[start : start + batch_size])
+    for start in range(0, len(fresh_summaries), batch_size):
+        conn.execute(_SUMMARIES_TABLE.insert(), fresh_summaries[start : start + batch_size])
+
+    return (
+        len(fresh_orders), len(order_rows) - len(fresh_orders),
+        len(fresh_trades), len(trade_rows) - len(fresh_trades),
+        len(fresh_summaries), len(summary_rows) - len(fresh_summaries),
+    )
+
+
+def replace_day(
+    day: date,
+    order_rows: list[dict[str, object]],
+    trade_rows: list[dict[str, object]],
+    summary_rows: list[dict[str, object]],
+    *,
+    batch_size: int = 1000,
+    conn=None,
+) -> tuple[int, int, int, int, int, int]:
+    """Atomically replace all rows for `day` while preserving other days.
+
+    Deletes existing rows where `tradeDate == YYYYMMDD`, deduplicates incoming
+    rows against remaining cross-day keys (handling multi-day GTC orders), and
+    inserts fresh rows in batches. When `conn` is supplied, caller owns the
+    transaction.
+    """
+    if any(not r.get("tradeID") for r in trade_rows):
+        raise ValueError(
+            "trade rows without a tradeID cannot be deduped "
+            "((tradeID, accountId) is the dedupe key); refusing to load"
+        )
+
+    day_str = f"{day:%Y%m%d}"
+    if conn is not None:
+        return _replace_day_on_conn(
+            conn, day_str, order_rows, trade_rows, summary_rows, batch_size
+        )
+
+    with engine.begin() as owned_conn:
+        return _replace_day_on_conn(
+            owned_conn, day_str, order_rows, trade_rows, summary_rows, batch_size
+        )

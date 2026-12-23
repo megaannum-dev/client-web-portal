@@ -81,8 +81,20 @@ async def _ingest_activity_window(today: date) -> None:
         archived_activity_days,
         ingest_activity_day,
     )
-    from app.core.flex_query import FlexUnavailable
+    from app.core.flex_query import (
+        FlexRateLimited,
+        FlexUnavailable,
+        rate_limit_remaining_seconds,
+    )
     from app.core.ib_ingest import IngestFailed, MarketStillOpen
+
+    remaining = rate_limit_remaining_seconds()
+    if remaining > 0:
+        logger.info(
+            "Allocation scheduler: paused for IB Flex rate-limit cooldown (%ds remaining)",
+            int(remaining),
+        )
+        return
 
     # Backstop: retry any missing trading weekday since the earliest archived day.
     have = archived_activity_days()
@@ -99,6 +111,14 @@ async def _ingest_activity_window(today: date) -> None:
             await asyncio.to_thread(ingest_activity_day, day)
         except MarketStillOpen:
             logger.info("Allocation scheduler: %s activity not ingested — market still open", day)
+        except FlexRateLimited as exc:
+            logger.warning(
+                "Allocation scheduler: hit IB Flex cooldown error on %s (%s); pausing pulls for %ds",
+                day,
+                exc,
+                int(exc.retry_after_seconds or 600),
+            )
+            break
         except FlexUnavailable:
             logger.warning(
                 "Allocation scheduler: IB activity Flex unavailable for %s", day, exc_info=True

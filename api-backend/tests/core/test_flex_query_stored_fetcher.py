@@ -102,3 +102,44 @@ def test_an_empty_day_is_still_distinguishable_from_a_missing_one(tmp_path: Path
     assert fetcher.fetch(date(2026, 8, 3)) == ([], [])  # delivered, nothing traded
     with pytest.raises(FlexUnavailable):
         fetcher.fetch(date(2026, 8, 4))  # never delivered
+
+
+def test_fetch_with_type_tcf_and_af(tmp_path: Path) -> None:
+    _store(tmp_path, date(2026, 8, 13), _WITH_RECORDS)
+    af_day = date(2026, 8, 14)
+    af_xml = (
+        b'<FlexQueryResponse queryName="AF" type="AF">'
+        b'<FlexStatements count="1">'
+        b'<FlexStatement accountId="U1" fromDate="20260814" toDate="20260814">'
+        b"<Trades>"
+        b'<Order accountId="U1" symbol="AAPL" ibOrderID="10" tradeDate="20260814" levelOfDetail="ORDER" />'
+        b'<Trade accountId="U1" symbol="AAPL" ibOrderID="10" ibExecID="20" tradeID="30" tradeDate="20260814" levelOfDetail="EXECUTION" />'
+        b"</Trades>"
+        b"</FlexStatement></FlexStatements></FlexQueryResponse>"
+    )
+    _store(tmp_path, af_day, af_xml)
+
+    fetcher = StoredFetcher()
+    tcf_type, tcf_rows = fetcher.fetch_with_type(date(2026, 8, 13))
+    assert tcf_type == "TCF"
+    assert tcf_rows.orders or tcf_rows.fills
+
+    af_type, af_rows = fetcher.fetch_with_type(af_day)
+    assert af_type == "AF"
+    assert [r["orderID"] for r in af_rows.orders] == ["10"]
+    assert [r["execID"] for r in af_rows.fills] == ["20"]
+
+
+def test_fetch_with_type_rejects_nav_only_af_xml(tmp_path: Path) -> None:
+    day = date(2026, 8, 15)
+    nav_only = (
+        b'<FlexQueryResponse queryName="NAV" type="AF">'
+        b'<FlexStatements count="1">'
+        b'<FlexStatement accountId="U1" fromDate="20260815" toDate="20260815">'
+        b'<ChangeInNAV accountId="U1" endingValue="1234.56" />'
+        b"</FlexStatement></FlexStatements></FlexQueryResponse>"
+    )
+    _store(tmp_path, day, nav_only)
+
+    with pytest.raises(FlexUnavailable, match="<Trades>"):
+        StoredFetcher().fetch_with_type(day)

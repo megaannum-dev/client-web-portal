@@ -30,7 +30,12 @@ from app.core import flex_query as flex_query_module
 from app.core import ib_ingest as service_module
 from app.core import storage as storage_module
 from app.core.config import Settings
-from app.core.ib_ingest import IngestFailed, MarketStillOpen, ingest_day
+from app.core.ib_ingest import (
+    IngestFailed,
+    MarketStillOpen,
+    fetch_and_archive_day,
+    ingest_day,
+)
 from app.core.storage import Bucket, get_storage
 
 _ET = ZoneInfo("America/New_York")
@@ -91,24 +96,41 @@ class FakeReport:
 
 
 class FakeLoader:
-    """In-memory stand-in for app.core.flex_import.load: dedups on orderID /
-    tradeID exactly like the real loader's unique-key behavior, so a second
-    ingest of the same day genuinely inserts 0 rather than the test merely
-    asserting a hardcoded return value."""
+    """In-memory stand-in for app.core.flex_import.replace_day: deletes rows
+    for `day`, then dedups incoming rows against remaining cross-day rows."""
 
     def __init__(self) -> None:
-        self.order_ids: set[object] = set()
-        self.trade_ids: set[object] = set()
+        self.orders: list[dict[str, object]] = []
+        self.trades: list[dict[str, object]] = []
+        self.summaries: list[dict[str, object]] = []
         self.calls: list[dict[str, object]] = []
 
-    def __call__(self, order_rows, trade_rows, summary_rows, *, mode, batch_size, no_dedup=False):
-        self.calls.append({"mode": mode, "batch_size": batch_size})
-        fresh_orders = [r for r in order_rows if r.get("orderID") not in self.order_ids]
-        for r in fresh_orders:
-            self.order_ids.add(r.get("orderID"))
-        fresh_trades = [r for r in trade_rows if r.get("tradeID") not in self.trade_ids]
-        for r in fresh_trades:
-            self.trade_ids.add(r.get("tradeID"))
+    def __call__(self, day, order_rows, trade_rows, summary_rows, *, batch_size=1000, conn=None):
+        day_str = f"{day:%Y%m%d}"
+        self.calls.append({"day": day, "batch_size": batch_size, "conn": conn})
+
+        self.summaries = [r for r in self.summaries if r.get("tradeDate") != day_str]
+        self.trades = [r for r in self.trades if r.get("tradeDate") != day_str]
+        self.orders = [r for r in self.orders if r.get("tradeDate") != day_str]
+
+        order_ids = {(r.get("orderID"), r.get("accountId")) for r in self.orders}
+        trade_ids = {(r.get("tradeID"), r.get("accountId")) for r in self.trades}
+        fresh_orders = []
+        for r in order_rows:
+            k = (r.get("orderID"), r.get("accountId"))
+            if k not in order_ids:
+                order_ids.add(k)
+                fresh_orders.append(r)
+        fresh_trades = []
+        for r in trade_rows:
+            k = (r.get("tradeID"), r.get("accountId"))
+            if k not in trade_ids:
+                trade_ids.add(k)
+                fresh_trades.append(r)
+
+        self.orders.extend(fresh_orders)
+        self.trades.extend(fresh_trades)
+        self.summaries.extend(summary_rows)
         return (
             len(fresh_orders), len(order_rows) - len(fresh_orders),
             len(fresh_trades), len(trade_rows) - len(fresh_trades),
@@ -136,7 +158,7 @@ def _isolate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     FakeReport.data_to_return = b""
 
     loader = FakeLoader()
-    monkeypatch.setattr(service_module.flex_import, "load", loader)
+    monkeypatch.setattr(service_module.flex_import, "replace_day", loader)
 
     yield loader
 
@@ -156,7 +178,7 @@ def _canonical_key(day: date) -> str:
 # --- 1. Idempotency -----------------------------------------------------------------
 
 
-def test_second_ingest_of_same_day_inserts_nothing(_isolate: FakeLoader) -> None:
+def test_second_ingest_of_same_day_replaces_idempotently(_isolate: FakeLoader) -> None:
     day = date(2026, 9, 15)
     FakeReport.data_to_return = _good_xml(day)
 
@@ -164,16 +186,17 @@ def test_second_ingest_of_same_day_inserts_nothing(_isolate: FakeLoader) -> None
     second = ingest_day(day, now=datetime(2026, 9, 16, 10, 0, tzinfo=_ET))
 
     assert first == (1, 0, 1, 0, 0, 0)
-    assert second == (0, 1, 0, 1, 0, 0)  # 0 inserted, everything skipped as a dup
-    assert _isolate.calls[0]["mode"] == "append"
-    assert _isolate.calls[1]["mode"] == "append"
+    assert second == (1, 0, 1, 0, 0, 0)
+    assert len(_isolate.orders) == 1
+    assert len(_isolate.trades) == 1
+    assert _isolate.calls[0]["day"] == day
+    assert _isolate.calls[1]["day"] == day
 
 
 def test_null_exec_id_booktrade_row_dedups_on_trade_id(_isolate: FakeLoader) -> None:
     """BookTrade expiry/assignment rows carry execID="" -- tradeID is the
     only stable key IB gives them (see the real archive row this XML
-    mirrors). Re-ingesting the same day must insert once, then zero, same
-    as any other row -- not silently duplicate because execID is blank."""
+    mirrors). Re-ingesting the same day must keep exactly one row."""
     day = date(2026, 8, 11)
     FakeReport.data_to_return = _book_trade_xml(day)
 
@@ -181,7 +204,8 @@ def test_null_exec_id_booktrade_row_dedups_on_trade_id(_isolate: FakeLoader) -> 
     second = ingest_day(day, now=datetime(2026, 8, 12, 10, 0, tzinfo=_ET))
 
     assert first == (0, 0, 1, 0, 0, 0)
-    assert second == (0, 0, 0, 1, 0, 0)  # 0 inserted, deduped on tradeID despite execID==""
+    assert second == (0, 0, 1, 0, 0, 0)
+    assert len(_isolate.trades) == 1
 
 
 # --- 2. Write-only-on-valid -----------------------------------------------------------
@@ -222,28 +246,145 @@ def test_stored_fetcher_reads_back_what_was_ingested(_isolate: FakeLoader) -> No
 def test_guard_refuses_today_during_market_hours_and_allows_outside(
     _isolate: FakeLoader,
 ) -> None:
-    """Same-day ingest is refused only inside [09:30, 18:00)."""
+    """Same-day trade ingest is refused until ib_after_market ET (18:00)."""
     today = date(2026, 9, 21)
     FakeReport.data_to_return = _good_xml(today)
 
-    ingest_day(today, now=datetime(2026, 9, 21, 9, 29, tzinfo=_ET))
-    assert len(FakeReport.calls) == 1
-
-    with pytest.raises(MarketStillOpen):
-        ingest_day(today, now=datetime(2026, 9, 21, 9, 30, tzinfo=_ET))
-    assert len(FakeReport.calls) == 1  # open instant is inside the window
-
-    with pytest.raises(MarketStillOpen):
-        ingest_day(today, now=datetime(2026, 9, 21, 17, 59, tzinfo=_ET))
-    assert len(FakeReport.calls) == 1
+    for h, m in ((0, 1), (9, 29), (9, 30), (17, 59)):
+        with pytest.raises(MarketStillOpen):
+            ingest_day(today, now=datetime(2026, 9, 21, h, m, tzinfo=_ET))
+    assert len(FakeReport.calls) == 0
 
     ingest_day(today, now=datetime(2026, 9, 21, 18, 0, tzinfo=_ET))
-    assert len(FakeReport.calls) == 2  # close instant is outside the window
+    assert len(FakeReport.calls) == 1  # close instant is allowed
 
     yesterday = date(2026, 9, 20)
     FakeReport.data_to_return = _good_xml(yesterday)
     ingest_day(yesterday, now=datetime(2026, 9, 21, 10, 0, tzinfo=_ET))
-    assert len(FakeReport.calls) == 3
+    assert len(FakeReport.calls) == 2
+
+
+# --- 5. Strict trade XML validation, pre-close whenGenerated & archive helper ----------
+
+
+def test_empty_trade_confirms_container_is_accepted(_isolate: FakeLoader) -> None:
+    day = date(2026, 9, 15)
+    d = f"{day:%Y%m%d}"
+    FakeReport.data_to_return = (
+        f'<FlexQueryResponse queryName="Test" type="TCF">'
+        f'<FlexStatements count="1">'
+        f'<FlexStatement accountId="U1" fromDate="{d}" toDate="{d}" whenGenerated="{d};180500">'
+        f"<TradeConfirms />"
+        f"</FlexStatement></FlexStatements></FlexQueryResponse>"
+    ).encode()
+
+    counts = ingest_day(day, now=datetime(2026, 9, 16, 10, 0, tzinfo=_ET))
+    assert counts == (0, 0, 0, 0, 0, 0)
+    assert (get_storage(Bucket.IB_FLEX)._root / _canonical_key(day)).exists()  # type: ignore[attr-defined]
+
+
+def test_empty_af_trades_container_is_accepted(_isolate: FakeLoader) -> None:
+    day = date(2026, 9, 15)
+    d = f"{day:%Y%m%d}"
+    FakeReport.data_to_return = (
+        f'<FlexQueryResponse queryName="Test" type="AF">'
+        f'<FlexStatements count="1">'
+        f'<FlexStatement accountId="U1" fromDate="{d}" toDate="{d}" whenGenerated="{d};180500">'
+        f"<Trades />"
+        f"</FlexStatement></FlexStatements></FlexQueryResponse>"
+    ).encode()
+
+    counts = ingest_day(day, now=datetime(2026, 9, 16, 10, 0, tzinfo=_ET))
+    assert counts == (0, 0, 0, 0, 0, 0)
+
+
+def test_nav_only_af_xml_is_rejected(_isolate: FakeLoader) -> None:
+    day = date(2026, 9, 15)
+    d = f"{day:%Y%m%d}"
+    FakeReport.data_to_return = (
+        f'<FlexQueryResponse queryName="NAV" type="AF">'
+        f'<FlexStatements count="1">'
+        f'<FlexStatement accountId="U1" fromDate="{d}" toDate="{d}" whenGenerated="{d};180500">'
+        f'<ChangeInNAV accountId="U1" endingValue="1000" />'
+        f"</FlexStatement></FlexStatements></FlexQueryResponse>"
+    ).encode()
+
+    with pytest.raises(IngestFailed, match="<Trades>"):
+        ingest_day(day, now=datetime(2026, 9, 16, 10, 0, tzinfo=_ET))
+    assert _isolate.calls == []
+    assert not (get_storage(Bucket.IB_FLEX)._root / _canonical_key(day)).exists()  # type: ignore[attr-defined]
+
+
+def test_tcf_xml_missing_trade_confirms_is_rejected(_isolate: FakeLoader) -> None:
+    day = date(2026, 9, 15)
+    d = f"{day:%Y%m%d}"
+    FakeReport.data_to_return = (
+        f'<FlexQueryResponse queryName="Test" type="TCF">'
+        f'<FlexStatements count="1">'
+        f'<FlexStatement accountId="U1" fromDate="{d}" toDate="{d}" whenGenerated="{d};180500" />'
+        f"</FlexStatements></FlexQueryResponse>"
+    ).encode()
+
+    with pytest.raises(IngestFailed, match="<TradeConfirms>"):
+        ingest_day(day, now=datetime(2026, 9, 16, 10, 0, tzinfo=_ET))
+    assert _isolate.calls == []
+
+
+def test_pre_close_when_generated_on_today_is_rejected(_isolate: FakeLoader) -> None:
+    today = date(2026, 9, 21)
+    d = f"{today:%Y%m%d}"
+    FakeReport.data_to_return = _good_xml(today).replace(
+        f'whenGenerated="{d};180500"'.encode(),
+        f'whenGenerated="{d};091500"'.encode(),
+    )
+
+    with pytest.raises(MarketStillOpen, match="before market close"):
+        ingest_day(today, now=datetime(2026, 9, 21, 18, 5, tzinfo=_ET))
+    assert _isolate.calls == []
+    assert not (get_storage(Bucket.IB_FLEX)._root / _canonical_key(today)).exists()  # type: ignore[attr-defined]
+
+
+def test_wrong_to_date_on_empty_xml_is_rejected(_isolate: FakeLoader) -> None:
+    day = date(2026, 9, 15)
+    wrong = "20260914"
+    FakeReport.data_to_return = (
+        f'<FlexQueryResponse queryName="Test" type="TCF">'
+        f'<FlexStatements count="1">'
+        f'<FlexStatement accountId="U1" fromDate="{wrong}" toDate="{wrong}" whenGenerated="{wrong};180500">'
+        f"<TradeConfirms />"
+        f"</FlexStatement></FlexStatements></FlexQueryResponse>"
+    ).encode()
+
+    with pytest.raises(IngestFailed, match="toDate"):
+        ingest_day(day, now=datetime(2026, 9, 16, 10, 0, tzinfo=_ET))
+    assert _isolate.calls == []
+
+
+def test_fetch_and_archive_day_overwrite_only_if_changed(_isolate: FakeLoader) -> None:
+    day = date(2026, 9, 15)
+    now = datetime(2026, 9, 16, 10, 0, tzinfo=_ET)
+    FakeReport.data_to_return = _good_xml(day, trade_id="333")
+
+    assert fetch_and_archive_day(day, now=now, overwrite_only_if_changed=True) is True
+    assert fetch_and_archive_day(day, now=now, overwrite_only_if_changed=True) is False
+
+    FakeReport.data_to_return = _good_xml(day, trade_id="444")
+    assert fetch_and_archive_day(day, now=now, overwrite_only_if_changed=True) is True
+    stored = (get_storage(Bucket.IB_FLEX)._root / _canonical_key(day)).read_bytes()  # type: ignore[attr-defined]
+    assert b'tradeID="444"' in stored
+    assert _isolate.calls == []  # never touches DB
+
+
+def test_fetch_and_archive_day_forwards_query_id_override(_isolate: FakeLoader) -> None:
+    day = date(2026, 9, 15)
+    FakeReport.data_to_return = _good_xml(day)
+
+    assert fetch_and_archive_day(
+        day,
+        now=datetime(2026, 9, 16, 10, 0, tzinfo=_ET),
+        query_id_override="override-qid-999",
+    ) is True
+    assert FakeReport.calls == ["tok:override-qid-999"]
 
 
 def test_settings_reject_inverted_market_window() -> None:

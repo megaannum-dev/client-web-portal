@@ -16,6 +16,7 @@ feature-package wrapper it used to sit in pure overhead.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from datetime import date, datetime
 from io import BytesIO
@@ -52,6 +53,25 @@ def session_in_progress(now: datetime) -> bool:
     return settings.ib_before_market <= now.time() < settings.ib_after_market
 
 
+def trade_session_not_closed(day: date, now_et: datetime) -> bool:
+    """True when `day` is in the future, or it is today before `ib_after_market` ET."""
+    return day > now_et.date() or (
+        day == now_et.date() and now_et.time() < get_settings().ib_after_market
+    )
+
+
+def _parse_when_generated_et(value: str | None) -> datetime | None:
+    raw = (value or "").strip()
+    if not raw:
+        return None
+    for fmt in ("%Y%m%d;%H%M%S", "%Y-%m-%d;%H%M%S"):
+        try:
+            return datetime.strptime(raw, fmt).replace(tzinfo=_MARKET_TZ)
+        except ValueError:
+            continue
+    return None
+
+
 def archived_days() -> list[date]:
     """Every day ingest_day has archived a statement FILE for, empty or not.
 
@@ -84,45 +104,42 @@ def _is_fail_envelope(raw: bytes) -> bool:
     return b"<FlexStatementResponse" in head and b"<Status>Fail" in head
 
 
-def ingest_day(day: date, *, now: datetime | None = None) -> tuple[int, int, int, int, int, int]:
-    """Ingest one day's IB Flex statement. Returns flex_import.load's 6-tuple
-    (orders_inserted, orders_skipped, trades_inserted, trades_skipped,
-    summaries_inserted, summaries_skipped).
+def validate_trade_payload(
+    day: date,
+    raw: bytes,
+    *,
+    now_et: datetime | None = None,
+) -> tuple[str, list[dict[str, object]], list[dict[str, object]], list[dict[str, object]]]:
+    """Validate raw Flex trade XML bytes for `day` and return parsed buckets.
 
-    Idempotent: flex_import.load's dedup (orders on orderID+accountId,
-    trades on tradeID+accountId, symbol summaries on
-    symbol+tradeDate+buySell+accountId) makes a re-run of the same day a no-op
-    insert-wise; save_at re-writing the same bytes at the same key is a
-    no-op too.
+    Rejects HTTP-200 Fail envelopes, malformed XML, non-trade/NAV-only XML,
+    mismatched statement `toDate` or row `tradeDate`, and (for today)
+    statements generated before `ib_after_market` ET.
     """
-    now = now or datetime.now(_MARKET_TZ)
-    # A past day is fetchable at any hour, so backfill and the caller's
-    # multi-day catch-up window work; only the in-progress session is
-    # refused, and only while the ET clock is inside market hours. Guard
-    # lives here, not in each caller (scheduler, route) -- one shared check
-    # instead of one per caller that a sibling path can forget.
-    #
-    # A FUTURE day is refused outright, at any hour. It is not merely
-    # pointless: storage keys are named after the requested day, and
-    # reconciliation's build_view resolves an omitted `day` to the LATEST day
-    # across sources -- so one future-dated file would hijack the default
-    # reconciliation view until someone deleted it by hand.
-    if day > now.date():
-        raise MarketStillOpen(f"{day} is in the future — refusing to ingest")
-    if day == now.date() and session_in_progress(now):
-        raise MarketStillOpen(
-            f"{day} is still in progress — refusing to ingest during market hours"
-        )
-
-    raw = download_day(day).data  # bytes
-
-    # Parse (and validate) fully in memory BEFORE any write -- see module
-    # docstring. `detect_type`/`parse` need a fresh stream each (iterparse is
-    # forward-only), hence a new BytesIO per call over the same bytes.
     if _is_fail_envelope(raw):
         raise IngestFailed(f"Flex Web Service returned a Fail envelope for {day}")
 
-    file_type = flex_import.detect_type(BytesIO(raw))
+    try:
+        file_type, headers = flex_import.validate_trade_xml(raw)
+    except ValueError as exc:
+        raise IngestFailed(f"invalid Flex XML for {day}: {exc}") from exc
+
+    day_str = f"{day:%Y%m%d}"
+    for st in headers:
+        to_date = (st.get("toDate") or "").strip().replace("-", "")
+        if to_date and to_date != day_str:
+            raise IngestFailed(
+                f"statement toDate {to_date!r} does not match requested day {day_str}"
+            )
+        if now_et is not None and day == now_et.date():
+            wg = _parse_when_generated_et(st.get("whenGenerated"))
+            if wg is not None and wg < datetime.combine(
+                day, get_settings().ib_after_market, tzinfo=_MARKET_TZ
+            ):
+                raise MarketStillOpen(
+                    f"statement for {day} was generated before market close ({wg.isoformat()})"
+                )
+
     orders, trades, summaries, _counts, *_ = flex_import.parse(BytesIO(raw), file_type)
 
     # Not paranoia: the saved query's own period ("Today") can override the
@@ -131,25 +148,89 @@ def ingest_day(day: date, *, now: datetime | None = None) -> tuple[int, int, int
     # reason (evidence it has happened). Storing the raw response bypasses
     # that defence, so a wrong-range statement would be filed under today's
     # name unless verified here, before writing anything.
-    day_str = f"{day:%Y%m%d}"
     for row in (*orders, *trades, *summaries):
         trade_date = row.get("tradeDate")
-        if trade_date is not None and trade_date != day_str:
+        if trade_date is not None and str(trade_date).replace("-", "") != day_str:
             raise IngestFailed(
                 f"row tradeDate {trade_date!r} does not match requested day {day_str}"
             )
 
-    counts = flex_import.load(orders, trades, summaries, mode="append", batch_size=1000)
-    # ponytail: append-mode + execID/orderID dedup means an IB-amended or
-    # busted confirm re-sent under the same execID is silently skipped and
-    # the stale row stays -- no upsert path exists yet. Upgrade: upsert-on-
-    # change for trades, or at minimum a WARNING when a non-key field
-    # differs from what's already stored.
+    return file_type, orders, trades, summaries
+
+
+def fetch_and_archive_day(
+    day: date,
+    *,
+    now: datetime | None = None,
+    query_id_override: str | None = None,
+    overwrite_only_if_changed: bool = False,
+) -> bool:
+    """Download, validate, and archive one day's trade Flex XML without DB writes.
+
+    Returns True when the archive file is written/updated, or False when
+    `overwrite_only_if_changed=True` and the existing archive has identical bytes.
+    """
+    now_et = (now or datetime.now(_MARKET_TZ)).astimezone(_MARKET_TZ)
+    if trade_session_not_closed(day, now_et):
+        if day > now_et.date():
+            raise MarketStillOpen(f"{day} is in the future — refusing to ingest")
+        raise MarketStillOpen(
+            f"{day} session has not closed yet — refusing to ingest before market close"
+        )
+
+    raw = download_day(day, query_id_override=query_id_override).data  # type: ignore[attr-defined]
+    validate_trade_payload(day, raw, now_et=now_et)
+
+    key = f"trade-confirm/{day:%Y-%m}/ib_trades_{day:%Y%m%d}.xml"
+    storage = get_storage(Bucket.IB_FLEX)
+    if overwrite_only_if_changed:
+        try:
+            with storage.open(key) as existing_handle:
+                existing = existing_handle.read()
+        except FileNotFoundError:
+            existing = None
+        if existing is not None and (
+            hashlib.sha256(existing).hexdigest() == hashlib.sha256(raw).hexdigest()
+        ):
+            return False
+
+    storage.save_at(BytesIO(raw), key)
+    return True
+
+
+def ingest_day(day: date, *, now: datetime | None = None) -> tuple[int, int, int, int, int, int]:
+    """Ingest one day's IB Flex statement. Returns flex_import.replace_day's 6-tuple
+    (orders_inserted, orders_skipped, trades_inserted, trades_skipped,
+    summaries_inserted, summaries_skipped).
+
+    Idempotent: replaces all rows for `day` in one transaction while
+    preserving other days and skipping cross-day multi-day GTC duplicates.
+    """
+    now_et = (now or datetime.now(_MARKET_TZ)).astimezone(_MARKET_TZ)
+    # A past day is fetchable at any hour, so backfill and the caller's
+    # multi-day catch-up window work; today is refused until ib_after_market ET
+    # so no pre-close or partial session is ever archived.
+    #
+    # A FUTURE day is refused outright, at any hour. It is not merely
+    # pointless: storage keys are named after the requested day, and
+    # reconciliation's build_view resolves an omitted `day` to the LATEST day
+    # across sources -- so one future-dated file would hijack the default
+    # reconciliation view until someone deleted it by hand.
+    if trade_session_not_closed(day, now_et):
+        if day > now_et.date():
+            raise MarketStillOpen(f"{day} is in the future — refusing to ingest")
+        raise MarketStillOpen(
+            f"{day} session has not closed yet — refusing to ingest before market close"
+        )
+
+    raw = download_day(day).data  # type: ignore[attr-defined]
+    _file_type, orders, trades, summaries = validate_trade_payload(day, raw, now_et=now_et)
+
+    counts = flex_import.replace_day(day, orders, trades, summaries)
 
     # Store last, so a parse/load failure never publishes a bad file. The
     # reverse window -- rows loaded but save_at then fails -- self-heals: the
-    # caller's multi-day re-ingest re-downloads, dedups to zero inserts, and
-    # writes the file again.
+    # caller's multi-day re-ingest re-downloads and writes the file again.
     storage = get_storage(Bucket.IB_FLEX)
     storage.save_at(BytesIO(raw), f"trade-confirm/{day:%Y-%m}/ib_trades_{day:%Y%m%d}.xml")
 

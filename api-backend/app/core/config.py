@@ -1,5 +1,6 @@
 from datetime import time
 from functools import lru_cache
+from typing import Literal
 
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -45,6 +46,11 @@ class Settings(BaseSettings):
     # Set it to pin the scan (e.g. to bootstrap an empty archive). Resolved
     # once per run() and never re-read, so it cannot drift mid-scan.
     pta_anchor_date: str | None = None
+    pta_lookback_period: Literal["week", "month", "quarter", "year"] = "month"
+    # Pull 1 wall-clock start time and timezone. Default 07:00 Asia/Hong_Kong
+    # equals 18:00 EST (winter) / 19:00 EDT (summer), always >= ib_after_market (18:00 ET).
+    pta_scheduler_time: time = time(7, 0)
+    pta_scheduler_tz: str = "Asia/Hong_Kong"
 
     # Bootstrap CLI — pre-seeded Super Admin (BE-20)
     bootstrap_admin_email: str | None = None
@@ -55,7 +61,12 @@ class Settings(BaseSettings):
     ib_flex_token: str | None = None
     ib_flex_query_id: str | None = None
     ib_flex_activity_query_id: str | None = None  # Activity Flex ("AF"); same token
+    ib_flex_validation_query_id: str | None = None
     ib_flex_cache_ttl_seconds: int = 900
+    ib_flex_retry_backoff_seconds: int = 900
+    ib_flex_rate_limit_cooldown_seconds: int = 600
+    ib_flex_http_timeout_seconds: int = 30
+    ib_flex_max_poll_attempts: int = 60
     # ET cash-session window. Same-day Flex ingest is refused only while the
     # Eastern clock is inside [ib_before_market, ib_after_market).
     ib_before_market: time = time(9, 30)

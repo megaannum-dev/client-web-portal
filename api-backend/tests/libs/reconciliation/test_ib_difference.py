@@ -67,3 +67,73 @@ def test_built_document_passes_the_contract_including_empty():
         doc["integrity"] = {"body_sha256": c.body_sha256(doc)}
         errors, warnings = c.check_issues(doc, c.Context(fa_master="F9990000"), signed=False)
         assert errors == [] and warnings == []
+
+
+def test_assign_ids_and_resolutions_closes_vanished_open_break():
+    now = datetime(2026, 11, 17, 9, 0, tzinfo=timezone.utc)
+    item = {
+        **_found("e1"),
+        "order_ref": "ord-1",
+        "ib_order_id": 42,
+        "ib_trade_id": "t-e1",
+        "side": "BUY",
+        "currency": "USD",
+    }
+    first = ib.assign_ids_and_resolutions([item], [])
+    assert len(first) == 1 and first[0]["status"] == "open"
+
+    resolved = ib.assign_ids_and_resolutions([], [_earlier(*first)], resolution_code="crm_corrected")
+    assert len(resolved) == 1
+    row = resolved[0]
+    assert row["difference_id"] == first[0]["difference_id"]
+    assert row["status"] == "resolved"
+    assert row["resolution"] == "crm_corrected"
+    for field in ("trade_date", "kind", "ib_account", "pc_has", "ib_has", "instrument",
+                  "order_ref", "ib_order_id", "ib_trade_id", "ib_exec_id", "side", "currency"):
+        assert row[field] == first[0][field]
+
+    doc = ib.build(resolved, pta_doc=PTA, fa_master="F9990000", now=now)
+    doc["integrity"] = {"body_sha256": c.body_sha256(doc)}
+    errors, warnings = c.check_issues(doc, c.Context(fa_master="F9990000"), signed=False)
+    assert errors == [] and warnings == []
+
+    # Also verify raised_in_error is valid under the contract.
+    err_resolved = ib.assign_ids_and_resolutions([], [_earlier(*first)], resolution_code="raised_in_error")
+    assert err_resolved[0]["resolution"] == "raised_in_error"
+    doc2 = ib.build(err_resolved, pta_doc=PTA, fa_master="F9990000", now=now)
+    doc2["integrity"] = {"body_sha256": c.body_sha256(doc2)}
+    errors2, warnings2 = c.check_issues(doc2, c.Context(fa_master="F9990000"), signed=False)
+    assert errors2 == [] and warnings2 == []
+
+
+def test_assign_ids_and_resolutions_does_not_reemit_already_resolved():
+    first = ib.assign_ids_and_resolutions([_found("e1")], [])
+    second = ib.assign_ids_and_resolutions([], [_earlier(*first)], resolution_code="crm_corrected")
+    assert len(second) == 1 and second[0]["status"] == "resolved"
+    third = ib.assign_ids_and_resolutions([], [_earlier(*first), _earlier(*second)])
+    assert third == []
+
+
+def test_assign_ids_and_resolutions_reopens_resolved_break():
+    first = ib.assign_ids_and_resolutions([_found("e1")], [])
+    second = ib.assign_ids_and_resolutions([], [_earlier(*first)], resolution_code="crm_corrected")
+    reopened = ib.assign_ids_and_resolutions([_found("e1")], [_earlier(*first), _earlier(*second)])
+    assert len(reopened) == 1
+    assert reopened[0]["difference_id"] == first[0]["difference_id"]
+    assert reopened[0]["status"] == "open"
+    assert "resolution" not in reopened[0]
+
+    # While open and unchanged, subsequent check emits nothing.
+    unchanged = ib.assign_ids_and_resolutions(
+        [_found("e1")], [_earlier(*first), _earlier(*second), _earlier(*reopened)]
+    )
+    assert unchanged == []
+
+    # Disappearing again resolves it once more with the same difference_id.
+    closed_again = ib.assign_ids_and_resolutions(
+        [], [_earlier(*first), _earlier(*second), _earlier(*reopened)], resolution_code="raised_in_error"
+    )
+    assert len(closed_again) == 1
+    assert closed_again[0]["difference_id"] == first[0]["difference_id"]
+    assert closed_again[0]["status"] == "resolved"
+    assert closed_again[0]["resolution"] == "raised_in_error"
